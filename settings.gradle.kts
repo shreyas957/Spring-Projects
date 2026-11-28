@@ -24,4 +24,5 @@ include(
     "spring-boot-async-programming",
     "interceptors-filter",
     "spring-hateoas",
+    "spring-batch"
 )
