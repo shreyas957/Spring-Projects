@@ -1,5 +1,6 @@
 package com.shreyas;
 
+import org.jspecify.annotations.NonNull;
 import org.springframework.aop.interceptor.AsyncUncaughtExceptionHandler;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.AsyncConfigurer;
@@ -24,7 +25,7 @@ public class AsyncConfig implements AsyncConfigurer {
 @Component
 class DefaultAsyncExceptionHandler implements AsyncUncaughtExceptionHandler {
     @Override
-    public void handleUncaughtException(Throwable ex, Method method, Object... params) {
+    public void handleUncaughtException(Throwable ex, Method method, Object @NonNull ... params) {
         // handling exception here thrown by @Async method
         System.out.println("Handling exception : " + ex.getMessage() + " from method : " + method.getName());
     }

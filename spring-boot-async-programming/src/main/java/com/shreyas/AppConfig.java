@@ -1,12 +1,9 @@
 package com.shreyas;
 
-import org.springframework.boot.task.SimpleAsyncTaskExecutorBuilder;
-import org.springframework.boot.task.SimpleAsyncTaskExecutorCustomizer;
+import org.jspecify.annotations.NonNull;
 import org.springframework.boot.task.ThreadPoolTaskExecutorBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.task.TaskExecutor;
-import org.springframework.lang.Nullable;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.*;
@@ -47,7 +44,7 @@ public class AppConfig {
         final AtomicInteger threadNum = new AtomicInteger(1);
         return new ThreadFactory() {
             @Override
-            public Thread newThread(Runnable r) {
+            public Thread newThread(@NonNull Runnable r) {
                 Thread t = new Thread(r);
                 t.setName("AsyncDemo2-" + threadNum.getAndIncrement());
                 return t;
