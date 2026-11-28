@@ -1,15 +1,11 @@
 plugins {
-
+    id("java")
+    alias(libs.plugins.spring.boot)
 }
 
 group = "com.shreyas.logging"
-version = "1.0-SNAPSHOT"
 
 dependencies {
-    implementation("org.springframework.boot:spring-boot-starter-logging")
-    implementation("org.springframework.boot:spring-boot-starter-web")
-}
-
-tasks.test {
-    useJUnitPlatform()
+    implementation(libs.spring.boot.starter.logging)
+    implementation(libs.spring.boot.starter.webmvc)
 }

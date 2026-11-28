@@ -7,12 +7,21 @@ pluginManagement {
     }
 }
 
-include("logging")
-include("intro-spring")
-include("spring-web")
-include("spring-annotations")
-include("spring-aop")
-include("spring-transaction-management")
-include("spring-boot-async-programming")
-include("interceptors-filter")
-include("spring-hateoas")
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        mavenCentral()
+    }
+}
+
+include(
+    "logging",
+    "intro-spring",
+    "spring-web",
+    "spring-annotations",
+    "spring-aop",
+    "spring-transaction-management",
+    "spring-boot-async-programming",
+    "interceptors-filter",
+    "spring-hateoas",
+)

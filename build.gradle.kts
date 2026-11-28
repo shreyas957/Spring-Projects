@@ -1,36 +1,28 @@
 plugins {
-    id("java")
-    id("org.springframework.boot") version "3.4.1"
-    id("io.spring.dependency-management") version "1.1.7"
+    alias(libs.plugins.spring.boot) apply false
+    alias(libs.plugins.dependency.management) apply false
 }
 
-group = "com.shreyas"
-version = "1.0-SNAPSHOT"
-
-repositories {
-    mavenCentral()
+allprojects {
+    version = "1.0.0-SNAPSHOT"
 }
 
 subprojects {
-    apply {
-        plugin("java")
-        plugin("org.springframework.boot")
-        plugin("io.spring.dependency-management")
-    }
+    pluginManager.apply("java")
+    pluginManager.apply("io.spring.dependency-management")
 
-    repositories {
-        mavenCentral()
+    extensions.configure<JavaPluginExtension> {
+        toolchain {
+            languageVersion.set(JavaLanguageVersion.of(21))
+        }
     }
 
     dependencies {
-        implementation("org.springframework.boot:spring-boot-starter")
-        testImplementation("org.springframework.boot:spring-boot-starter-test")
-        testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+        "testImplementation"("org.springframework.boot:spring-boot-starter-test")
+        "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     }
 
-    java {
-        toolchain {
-            languageVersion = JavaLanguageVersion.of(21)
-        }
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
     }
 }
