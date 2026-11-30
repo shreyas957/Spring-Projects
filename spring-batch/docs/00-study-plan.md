@@ -6,13 +6,13 @@ Goal: understand every technology in your project's "learning map" (Spring Batch
 
 | Your map | Topics | Note | Lab code |
 |---|---|---|---|
-| P1 Spring Batch | chunk processing, fault tolerance, flow control, job params/identity, step/job scope, async launch, transaction managers | 01, 02, 03 | `batch/config/*`, `JobTriggerService` |
-| P2 Data & persistence | JPA/Hibernate, multiple datasources, batch JDBC repository, JDBC batch writing, HikariCP, Flyway, schema/search path | 04 | `DataSourceConfig`, `OutboxJobConfig` |
-| P3 File processing | FlatFileItemReader, tokenizers, validation, listeners, `java.nio` file handling | 02, 03 | `PaymentLoadJobConfig`, `listener/*`, `FileMoveTasklet` |
-| P4 Boot core | auto-config, externalized config, profiles, Jasypt, Actuator, Security, Async/Auditing, Logback | 05 | `application*.properties`, `FeedProperties`, `logback-spring.xml` |
-| P5 API layer | Web MVC, Jackson, bean validation | 06 | `web/*` |
-| P6 Supporting libs | Lombok, MapStruct, JEXL, internal starters | 06 | `PaymentMapper`, Lombok everywhere |
-| P7 Engineering | Gradle multi-project, Sonar, tests | 06 | `build.gradle.kts`, `lab/src/test` |
+| P1 Spring Batch | chunk processing, fault tolerance, flow control, job params/identity, step/job scope, async launch, transaction managers | 01, 02, 03 | `spring-batch/src/main/java/com/example/batch/batch`, `service/JobTriggerService` |
+| P2 Data & persistence | JPA/Hibernate, multiple datasources, batch JDBC repository, JDBC batch writing, HikariCP, Flyway, schema/search path | 04 | `config/DataSourceConfig`, `batch/config/OutboxJobConfig`, `src/main/resources/db/migration` |
+| P3 File processing | FlatFileItemReader, tokenizers, validation, listeners, `java.nio` file handling | 02, 03 | `PaymentLoadJobConfig`, `batch/listener`, `FileMoveTasklet` |
+| P4 Boot core | auto-config, externalized config, profiles, Jasypt, Actuator, Security, Async/Auditing, Logback | 05 | `spring-batch/src/main/resources/application*.properties`, `FeedProperties`, `logback-spring.xml` |
+| P5 API layer | Web MVC, Jackson, bean validation | 06 | `spring-batch/src/main/java/com/example/batch/web` |
+| P6 Supporting libs | Lombok, MapStruct, JEXL, internal starters | 06 | `PaymentMapper`, `build.gradle.kts`; JEXL/internal starters are notes-only |
+| P7 Engineering | Gradle multi-project, Sonar, tests | 06 | root `build.gradle.kts`, `spring-batch/src/test`; multi-project/Sonar are exercises |
 | (new in Boot 4 / Batch 6) | what changed vs the Boot 3 code you read at work | 07 | everywhere |
 
 ## Schedule
@@ -25,10 +25,24 @@ Goal: understand every technology in your project's "learning map" (Spring Batch
 | 4 | 02 sections 5-8 | Add a fixed-width reader (exercise 4) | pick Cursor vs Paging reader; explain the paging trap |
 | 5 | 03 sections 1-4 | Add a bad row, raise/lower `skip-limit`; add a retry demo | explain skip vs retry vs filter, scan mode |
 | 6 | 03 sections 5-8 | Add `@JobScope`; make the load step multi-threaded (exercise 6) | explain scopes, threads and restart safety |
-| 7 | 04 | Switch to the `postgres` profile with docker compose | explain 2 datasources, 2 tx managers, Flyway order |
+| 7 | 04 | Switch to the `postgres` profile with docker compose; inspect Flyway history and `BATCH_*` tables | explain 2 datasources, 2 tx managers, vendor-specific metadata migrations |
 | 8 | 05 | Add a profile `uat`, override a property with an env var | explain property precedence and Jasypt risks |
 | 9 | 06 | Hit the API with curl, break validation on purpose, run the tests | read an unknown internal starter's source |
 | 10 | 07 | Review cheat sheet; do the "explain it to a teammate" quiz | answer every quiz question without notes |
+
+## Follow-up exercises (not wired into the lab)
+
+The core schedule covers Spring Batch and the supporting code already present. These follow-ups deliberately add optional tools without making them required dependencies of the lab:
+
+| Topic | Batch-focused exercise | Completion check |
+|---|---|---|
+| Jasypt | Encrypt the PostgreSQL datasource password; supply the decryption key outside source control and verify the batch app connects | No key/ciphertext pair in source control; startup fails clearly without the key |
+| Spring Security | Protect the job-launch API with a role, leave only intended health checks public, and add security tests | Unauthenticated/unauthorized launch requests are rejected; authorized launch still starts the job |
+| JEXL | Evaluate a trusted, versioned rule in a processor using a constrained context; compile/cache it once | Unit tests cover matching, non-matching and invalid rules; job restart sees a stable rule version |
+| Gradle multi-project | Move shared domain code to a library and keep job config, API and the Boot entry point in one executable module | `:batch-app:test` and `:batch-app:bootRun` work via a project dependency |
+| SonarQube | Generate JaCoCo XML for unit and batch integration tests, then analyze the batch module | Analysis imports the report and the quality gate is visible without committing credentials |
+
+Other useful extensions already mentioned in the notes: partitioning, fixed-width input/trailer totals, second JPA datasource, scheduler coordination (ShedLock), and a PostgreSQL Testcontainers test.
 
 ## Things every Spring Batch developer must know
 

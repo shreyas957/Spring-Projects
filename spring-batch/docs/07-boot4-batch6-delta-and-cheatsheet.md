@@ -70,7 +70,10 @@ jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParame
 | Chunk retried forever / counters weird | processor with side effects under fault tolerance | make it idempotent |
 | Job never starts | `spring.batch.job.enabled=false` and nothing launches it | trigger via API/scheduler |
 
-## 6. Self-check quiz (answer aloud, then check the notes)
+## 6. Production metadata schema
+The lab sets `spring.batch.jdbc.initialize-schema=never`. Its feed Flyway history owns the Batch metadata DDL: V1 creates the feed tables and V2 creates the Spring Batch 6.1 schema using vendor-specific H2/PostgreSQL scripts. In production, run reviewed, versioned migrations before application instances start, and use a migration principal separate from the runtime database account. When upgrading Spring Batch, compare the release's schema and migration scripts to the deployed schema and add a forward migration; never treat `CREATE TABLE IF NOT EXISTS` as an upgrade mechanism.
+
+## 7. Self-check quiz (answer aloud, then check the notes)
 1. What is the difference between a JobInstance and a JobExecution? When does a restart happen?
 2. What is committed together in one chunk? What happens to earlier chunks if chunk 5 fails?
 3. Filter vs skip vs retry - one sentence each.
@@ -86,7 +89,7 @@ jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParame
 13. What changed from `JobLauncher` to `JobOperator`, and from `JobExplorer`?
 14. Where is the Boot version of your work project defined?
 
-## 7. Official references (read these after the notes)
+## 8. Official references (read these after the notes)
 - Spring Batch reference: https://docs.spring.io/spring-batch/reference/ (chapters: Job, Step, Chunk-oriented processing, ItemReader/Writer, Scaling and Parallel Processing, Unit Testing)
 - Spring Batch 6.0 migration guide (GitHub wiki of spring-projects/spring-batch)
 - Spring Boot reference: https://docs.spring.io/spring-boot/ (Batch, Externalized Config, Actuator, Data) and the Boot 4.0 / 4.1 / 4.2 migration & release notes on the Spring Boot GitHub wiki

@@ -6,6 +6,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManagerFactory;
 import org.flywaydb.core.Flyway;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.context.annotation.Bean;
@@ -72,15 +73,17 @@ public class DataSourceConfig {
 
     /** Flyway for the feed DB, runs {@code migrate()} when the bean is created. */
     @Bean(initMethod = "migrate")
-    public Flyway feedFlyway(@Qualifier("feedDataSource") DataSource ds) {
-        // Spring Batch creates metadata tables first; baseline at 0 so the feed V1 still runs.
-        return Flyway.configure().dataSource(ds).locations("classpath:db/migration/feed")
-                .baselineOnMigrate(true).baselineVersion("0").load();
+    public Flyway feedFlyway(
+            @Qualifier("feedDataSource") DataSource ds,
+            @Value("${lab.batch.metadata-migration-location}") String batchMetadataLocation) {
+        return Flyway.configure().dataSource(ds)
+                .locations("classpath:db/migration/feed", batchMetadataLocation)
+                .load();
     }
 
     @Bean(initMethod = "migrate")
     public Flyway customerFlyway(@Qualifier("customerDataSource") DataSource ds) {
         return Flyway.configure().dataSource(ds).locations("classpath:db/migration/customer")
-                .baselineOnMigrate(true).load();
+                .load();
     }
 }

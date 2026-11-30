@@ -14,7 +14,7 @@
 .retryPolicy(RetryPolicy.builder().maxRetries(3).includes(Set.of(TransientDataAccessException.class)).build())
 .noRollback(ValidationException.class)                    // do not roll back chunk for this exception
 ```
-- `skipPolicy` returning `true` = "keep going" (your project uses a custom policy keyed on `ControlFileSkipException`). Built-in: `LimitCheckingExceptionHierarchySkipPolicy`, `AlwaysSkipItemSkipPolicy`, `NeverSkipItemSkipPolicy`.
+- `skipPolicy` returning `true` = "keep going". A custom policy keyed on a control-file exception is a work-project example, not part of this lab. Built-in policies include `LimitCheckingExceptionHierarchySkipPolicy`, `AlwaysSkipItemSkipPolicy`, and `NeverSkipItemSkipPolicy`.
 - Exceeding `skipLimit` => `SkipLimitExceededException` => step FAILED.
 - Batch 6 retry = **Spring Framework 7 core retry** (`org.springframework.core.retry.RetryPolicy`), not the old Spring Retry library. Backoff / delay is part of the policy.
 
@@ -29,14 +29,14 @@
 |---|---|---|
 | `JobExecutionListener` | `beforeJob`, `afterJob` | notifications, run registry, cleanup (runs even on FAILED) |
 | `StepExecutionListener` | `beforeStep`, `afterStep` (can **change ExitStatus**) | counters, control-total checks, "completed with skips" |
-| `ChunkListener` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError` | per-chunk progress/metrics (your `ChunkTrackingListener`) |
+| `ChunkListener` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError` | per-chunk progress/metrics |
 | `ItemReadListener` | before/after/`onReadError` | log raw failures |
 | `ItemProcessListener` | before/after/`onProcessError` | log item + error |
 | `ItemWriteListener` | before/after/`onWriteError` | audit |
 | `SkipListener` | `onSkipInRead/Process/Write` | write rejects (lab `FeedSkipListener`) |
 
 Register with `.listener(...)` on the job/step builder, or annotate methods (`@BeforeStep`, `@AfterChunk`...). Your map mentions `@AfterStep`; your `ControlFileListener.afterStep` is `@Transactional` with a named transaction manager: listener code runs **outside** the chunk transaction, so it needs its own.
-Counters across steps: put them in the **ExecutionContext** (`stepExecution.getExecutionContext().putLong(...)`) - it is persisted at each commit; use `JobExecution`'s context to share between steps (promote with `ExecutionContextPromotionListener`).
+Counters across steps: put them in the **ExecutionContext** (`stepExecution.getExecutionContext().putLong(...)`) - it is persisted at each commit; use `JobExecution`'s context to share between steps (promote with `ExecutionContextPromotionListener`). The lab's `FeedStepListener` demonstrates exit-status/count handling.
 
 ## 4. Transactions and multiple transaction managers
 - Every step is bound to **one** `PlatformTransactionManager`. Reader, processor, writer and the repository's metadata updates all take part in it (metadata uses the Job repository's own transaction handling).
@@ -72,3 +72,5 @@ Order to try: fix chunk size/SQL -> multi-thread -> partition -> remote.
 3. Add a unique-key violation (two identical `paymentRef`s) and watch scan mode via `rollbackCount`.
 4. Implement a `ChunkListener` that logs progress every chunk; keep a counter in the `ExecutionContext`.
 5. Add `@Scheduled(cron = "0 */5 * * * *")` that launches `outboxJob`; then think what happens with 2 instances.
+
+The lab's status API is intentionally small: it records a run key in an in-memory registry when `beforeJob` runs. Polling immediately after a 202 can therefore briefly return 404, and a process restart loses this lookup even though the JDBC JobRepository retains execution history. A production status endpoint should resolve by a persisted execution/instance identifier.

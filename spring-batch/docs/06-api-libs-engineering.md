@@ -6,7 +6,7 @@
 - Request flow: `DispatcherServlet` -> `HandlerMapping` -> controller -> `HttpMessageConverter` (JSON) -> response.
 - `@RestController` = `@Controller` + `@ResponseBody`. Keep controllers **thin**: validate, delegate to a service, map to a DTO.
 - Status codes matter: `202 Accepted` for "started, not finished" (lab); `400` validation; `404` unknown id; `409` already running.
-- DTO packages in your project: `dto/request`, `dto/request/response`. DTOs are the API contract; **never expose JPA entities** (lazy loading, accidental fields, coupling).
+- DTOs in the lab live under `web/dto`; your separate work codebase uses `dto/request` and `dto/request/response`. DTOs are the API contract; **never expose JPA entities** (lazy loading, accidental fields, coupling).
 - Records are ideal DTOs (lab `LoadRequest`, `StatusResponse`).
 - Service **interfaces** (e.g. your `FeedTriggerService`) allow alternative implementations/mocking; fine, but a single-implementation interface is optional.
 - Error handling: `@RestControllerAdvice` + `ProblemDetail` (RFC 9457) (lab `ApiExceptionHandler`).
@@ -44,14 +44,15 @@ curl -X POST localhost:8080/api/jobs/payment-load -H 'Content-Type: application/
 ### MapStruct
 - Compile-time mapper generator. `@Mapper(componentModel="spring")`, `@Mapping(target, source, constant, expression, ignore, dateFormat)`.
 - Your note: processor order + `lombok-mapstruct-binding`: processors run in the listed order; the binding makes MapStruct see Lombok-generated getters/setters. Wrong order => "No property named X" errors.
-- Generated code: `lab/build/generated/sources/annotationProcessor/java/main/.../PaymentMapperImpl.java` - read it once, it is plain Java.
+- Generated code: `spring-batch/build/generated/sources/annotationProcessor/java/main/.../PaymentMapperImpl.java` - read it once, it is plain Java.
 - Unmapped target properties produce warnings; set `unmappedTargetPolicy = ReportingPolicy.ERROR` in strict projects.
 
-### JEXL (`rbp-boot-starter-jexl-fcs`)
-- Apache Commons **JEXL** = a small expression language evaluated at runtime: `"amount > 1000 && currency == 'SGD'"` against a context (`JexlContext`).
-- Used for configurable business rules / derived values without recompiling. Your note says "confirm by searching for usages": search for `JexlEngine`, `createExpression`, `evaluate`.
-- Security: **never evaluate expressions from untrusted input**; restrict with `JexlPermissions` (JEXL 3.3+ sandboxing). Cache compiled expressions - parsing per item is slow.
-- Do not confuse with Spring's **SpEL** (`#{...}`), used in `@Value("#{jobParameters[...]}")`.
+### JEXL (optional; not a lab dependency)
+- Apache Commons **JEXL** evaluates expressions such as `"amount > 1000 && currency == 'SGD'"` against a `JexlContext`. Add the Apache Commons library directly for this use case; an internal starter is project-specific and is not required by JEXL itself.
+- In a batch job, use it only for business rules that genuinely need runtime configurability. Load rules from trusted, versioned configuration; build the engine and compile/cache each expression once, then evaluate it from a processor with a small context of immutable item values. Avoid database/network side effects in the expression and make the rule version part of the job's identifying parameters when a restart must use the same rule set.
+- Never evaluate expressions supplied by an untrusted caller. JEXL 3.3+ has `JexlPermissions`, but its documentation explicitly warns that built-in restrictive presets are not a complete sandbox; untrusted scripts require a carefully reviewed allowlist and additional isolation. Prefer not to accept arbitrary user scripts.
+- Do not confuse JEXL with Spring **SpEL** (`#{...}`), which the lab uses for trusted job-parameter late binding in scoped beans.
+- Exercise: add a processor that applies one configured rule, with unit tests for true/false/invalid expressions; confirm the expression is compiled once and the job records the rule-set version. Keep this optional feature out of the default lab build.
 
 ### Internal shared starters (`rbp-boot-starter-base-fcs`, `ms-rbp-customers-fcs-core`, `rbp-boot-parent-fcs`)
 They are not documented publicly - learn them by **reading**, like any starter:
@@ -62,33 +63,36 @@ They are not documented publicly - learn them by **reading**, like any starter:
 
 ## C. Engineering practices (P7)
 
-### Gradle multi-project (your `-core`, `-job`, `-api`)
+### Gradle multi-project (optional batch-app exercise)
 ```
-root build.gradle.kts   -- plugins "apply false", allprojects{version}, subprojects{ java + dependency-management + toolchain 21 + JUnit platform + spring-boot-starter-test }
-settings.gradle.kts     -- include("core", "job", "api")
+root build.gradle.kts   -- shared Java, dependency-management, toolchain 21 and test conventions
+settings.gradle.kts     -- include("batch-core", "batch-app")
 gradle/libs.versions.toml -- ONE version catalog: [versions] [libraries] [plugins]
- |- core  (java-library: entities, repositories, shared config)     <- implementation(project(":core")) in job and api
- |- job   (org.springframework.boot plugin; runnable)    -> core
- |- api   (org.springframework.boot plugin; runnable)    -> core
+ |- batch-core (java-library: shared domain and reusable services)
+ |- batch-app  (org.springframework.boot plugin; the executable containing the Job, steps, API and entry point) -> batch-core
 ```
-- Version catalog: `libs.spring.boot.starter.webmvc` is the accessor for alias `spring-boot-starter-webmvc`; plugins via `alias(libs.plugins.spring.boot)`. Aliases without `version` rely on the Boot BOM.
+- The lab itself is one `:spring-batch` project inside this repository's larger Gradle build; it is not already split into `core/job/api`. The root `build.gradle.kts` applies common Java 21 and test conventions to all included projects.
+- For a modular batch service, keep a single runnable Spring Boot module with the job definitions, JobRepository configuration, API and application entry point. Put reusable domain/library code in a `java-library` module. Split the API into another executable only when it is a separate deployable service that communicates with the batch application through an explicit boundary; do not make modules runnable merely to match a diagram.
+- Version catalog: `libs.spring.boot.starter.webmvc` is the accessor for alias `spring-boot-starter-webmvc`; plugins via `alias(libs.plugins.spring.boot)`. Omit a dependency version only when it is managed by the imported Boot BOM.
 - `io.spring.dependency-management` + Boot plugin = Boot's BOM is applied, so managed dependencies need no version (the Gradle counterpart of Maven `dependencyManagement`). Boot 4 plugin docs also support Gradle's native `platform(...)`.
-- Use `java-library` + `api(...)`/`implementation(...)` in `core` so consumers only see what you intend to expose.
-- Only runnable modules apply `org.springframework.boot` (gives `bootRun`, `bootJar`); library modules should not (`bootJar` disabled / plain `jar`).
-- Handy: `./gradlew :job:dependencies --configuration runtimeClasspath` (explains clashes behind your `exclude(...)`), `./gradlew :job:dependencyInsight --dependency <name>`, `./gradlew build --scan`, `./gradlew :job:test --tests '*IT'`.
-- Annotation processors need their own configuration: `compileOnly` + `annotationProcessor` for Lombok; `annotationProcessor` for MapStruct (order: Lombok, lombok-mapstruct-binding, MapStruct) - see `lab/build.gradle.kts`.
+- Use `java-library` + `api(...)`/`implementation(...)` in `batch-core` so consumers only see what you intend to expose.
+- Only the executable module applies `org.springframework.boot` (provides `bootRun` and `bootJar`); library modules use `java-library` and publish a plain jar.
+- Handy: `./gradlew :batch-app:dependencies --configuration runtimeClasspath`, `./gradlew :batch-app:dependencyInsight --dependency <name>`, `./gradlew build --scan`, `./gradlew :batch-app:test --tests '*IT'`.
+- Annotation processors need their own configuration: `compileOnly` + `annotationProcessor` for Lombok; `annotationProcessor` for MapStruct (order: Lombok, lombok-mapstruct-binding, MapStruct) - see `spring-batch/build.gradle.kts`.
 - Toolchain: `java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }` makes every developer and CI use the same JDK.
+- Exercise: move shared domain types into `batch-core`, keep one `batch-app` executable with the job and REST trigger, then verify both `:batch-app:test` and `:batch-app:bootRun`.
 
 ### SonarQube
-- Measures bugs, vulnerabilities, code smells, duplication and **coverage** (from JaCoCo XML: the Gradle `jacoco` plugin (`jacocoTestReport` with `xml.required = true`), `sonar.coverage.jacoco.xmlReportPaths`).
-- `sonar.exclusions` (don't analyse), `sonar.coverage.exclusions` / `sonar.test.exclusions` / `sonar.cpd.exclusions`. Your project has "heavy exclusions for config, service, step...": it means the quality gate coverage is computed on a small part of the code. Know that this is a **team agreement, not free coverage** - a good exercise is to measure what real coverage would be.
-- Quality gate = pass/fail thresholds on *new* code (coverage, duplication, ratings).
+- The SonarScanner for Gradle analyzes source, bugs, vulnerabilities, code smells and duplication; coverage is imported from a JaCoCo XML report, not measured by Sonar itself. In a batch project, include the job/processor code and integration-test report rather than excluding whole job packages by default.
+- Apply `org.sonarqube` and `jacoco` in the relevant Gradle build, enable the JaCoCo XML report (`jacocoTestReport`), and set `sonar.coverage.jacoco.xmlReportPaths` to the generated report path (for this module, normally `spring-batch/build/reports/jacoco/test/jacocoTestReport.xml`). Set the analysis token through `SONAR_TOKEN` or CI secret storage, never in the build file.
+- `sonar.exclusions` removes files from analysis; `sonar.coverage.exclusions` excludes files only from coverage; `sonar.test.exclusions` and `sonar.cpd.exclusions` have their own narrower purposes. Keep exclusions justified and review their effect on the quality gate.
+- Quality gates apply configured thresholds (often to new code) for coverage, duplication and ratings. Exercise: generate XML coverage from unit and batch integration tests, run the analysis, and verify the report is imported before evaluating the gate.
 
 ### Testing (lab `src/test`)
 | Level | Tool | Lab |
 |---|---|---|
-| Unit | JUnit 5, AssertJ, Mockito | `PaymentProcessorTest` (no Spring, milliseconds) |
-| Batch integration | `@SpringBootTest` + `JobOperator` (or `spring-batch-test`: `@SpringBatchTest`, `JobOperatorTestUtils` (Batch 6; was `JobLauncherTestUtils`), `StepScopeTestUtils`, `MetaDataInstanceFactory`) | `PaymentLoadJobIT` |
+| Unit | JUnit 5, AssertJ, Mockito | `spring-batch/src/test/.../PaymentProcessorTest` (no Spring context) |
+| Batch integration | `@SpringBootTest` + `JobOperator` (or `spring-batch-test`: `@SpringBatchTest`, `JobOperatorTestUtils`, `StepScopeTestUtils`, `MetaDataInstanceFactory`) | `spring-batch/src/test/.../PaymentLoadJobIT` |
 | Web | `MockMvc` / `@WebMvcTest` (Boot 4: from `spring-boot-starter-webmvc-test`) | exercise |
 | Security | `spring-security-test` (`@WithMockUser`) | when security is on |
 | DB | Testcontainers for real PostgreSQL | exercise |
@@ -101,6 +105,7 @@ Batch testing rules: run the **whole job** against an embedded DB for the happy 
 ## Exercises
 1. Add `@Valid` nested validation and a custom `@ValidFileName` constraint.
 2. Add `GET /api/jobs/{name}/executions` using `JobRepository`.
-3. Turn the lab into a **3-project** Gradle build (`core`, `job`, `api`) - the quickest way to understand your work repo.
+3. Turn the lab into a **2-project** Gradle build (`batch-core`, `batch-app`), keeping the job and REST API in the same runnable application.
 4. Add JaCoCo and read the coverage report; add an `@WebMvcTest` for `JobController`.
-5. Read the generated `PaymentMapperImpl` and break the Lombok/MapStruct `annotationProcessor` order in `lab/build.gradle.kts` to see the error.
+5. Read the generated `PaymentMapperImpl` and break the Lombok/MapStruct `annotationProcessor` order in `spring-batch/build.gradle.kts` to see the error.
+6. Add JaCoCo XML and Sonar analysis for the batch module; keep the token in an environment/CI secret.

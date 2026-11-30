@@ -65,7 +65,7 @@ new FlatFileItemReaderBuilder<Row>()
 | throw skippable exception | **skip** | `skipCount` (+ `SkipListener`) |
 | throw other exception | step fails | - |
 
-- Chain processors: `CompositeItemProcessor` (validate -> enrich -> map). Validation helper: `ValidatingItemProcessor` + `Validator` (`BeanValidatingItemProcessor` for Jakarta annotations) - the lab validates manually to keep the exception type under our control. Note in your project: `rbp-boot-starter-base-fcs` brings `BeanValidator` and `json-schema-validator` has a **module exclusion** in the job pom - exclusions usually exist to resolve version clashes; do not remove them blindly.
+- Chain processors: `CompositeItemProcessor` (validate -> enrich -> map). Validation helper: `ValidatingItemProcessor` + `Validator` (`BeanValidatingItemProcessor` for Jakarta annotations) - the lab validates manually to keep the exception type under our control. Separate from this lab, your work project notes mention an internal `BeanValidator` starter and a `json-schema-validator` module exclusion; treat those as project-specific and inspect their dependency graph before changing exclusions.
 - Processors must be **idempotent**: with fault tolerance (rollback + re-process), an item can be processed more than once. No external side effects (emails, REST POSTs) in a processor.
 
 ## 5. Database readers

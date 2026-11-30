@@ -14,7 +14,7 @@ Job  (a definition: name + steps)               <- your @Bean
 ```
 
 - **JobRepository** stores all of the above in `BATCH_*` tables (JDBC) or nowhere (resourceless, Batch 6 default).
-- **JobOperator** (Batch 6) starts / stops / restarts / abandons jobs. It extends the old `JobLauncher`.
+- **JobOperator** (Batch 6) is the high-level operations API for starting, stopping, restarting and abandoning jobs. `JobLauncher` remains the lower-level launch API; use the Batch 6 APIs shown by the lab rather than assuming the two interfaces are interchangeable.
 - Tables: `BATCH_JOB_INSTANCE`, `BATCH_JOB_EXECUTION`, `BATCH_JOB_EXECUTION_PARAMS`, `BATCH_JOB_EXECUTION_CONTEXT`, `BATCH_STEP_EXECUTION`, `BATCH_STEP_EXECUTION_CONTEXT` + sequences.
 
 Lab: start the app, run the load, then look at these tables (H2 console is off by default; use the `postgres` profile + any SQL client, or read via `GET /api/jobs/status`).
@@ -94,7 +94,7 @@ FlatFileItemReader<Row> reader(@Value("#{jobParameters['fileName']}") String fil
 Rules:
 1. `@Value("#{jobParameters[...]}")` and `#{stepExecutionContext[...]}` **only work in step/job-scoped beans** (otherwise: "Unsatisfied dependency / cannot resolve").
 2. Scoped beans are **proxies** created lazily. Return the **most specific type** (`FlatFileItemReader`, not `ItemReader`) or Batch may not detect it is an `ItemStream` and will not open/close/save it.
-3. Per-run state (counters, file handles) belongs in step-scoped beans - singletons would leak state between runs and threads. That is why your project's `ChunkTrackingListener` is `@StepScope`.
+3. Per-run state (counters, file handles) belongs in step-scoped beans - singletons would leak state between runs and threads. In this lab, readers that bind job parameters are step-scoped; listeners should store restartable counters in the execution context.
 
 ## 8. Launching jobs
 ```java
@@ -108,11 +108,12 @@ JobExecution exec = jobOperator.start(job, jobParameters);   // Batch 6
 - Boot auto-configures the JDBC job repository when it finds a `DataSource` + `PlatformTransactionManager` (`spring-boot-starter-batch-jdbc`).
 - Manual alternative: `@EnableBatchProcessing` (common attributes) + `@EnableJdbcJobRepository(dataSourceRef=..., transactionManagerRef=..., tablePrefix=...)`. Declaring `@EnableBatchProcessing` makes Boot's batch auto-config back off.
 - With several datasources, mark the batch one `@Primary` (lab) or annotate it `@BatchDataSource` (Boot).
-- Table prefix: `spring.batch.jdbc.table-prefix=T_RBP_BATCH_` (as in your project). The tables must already exist with that prefix; Boot's initializer only creates `BATCH_*`, so teams create prefixed tables in Flyway.
-- Schema init: `spring.batch.jdbc.initialize-schema=always|embedded|never`. Production: `never` + Flyway.
+- Table prefix: the lab uses the default `BATCH_` prefix. If you set `spring.batch.jdbc.table-prefix`, both the configured prefix and every metadata table/sequence in the versioned migration must match.
+- Schema init: `spring.batch.jdbc.initialize-schema` supports `always`, `embedded` and `never`; the lab sets `never` and migrates metadata using the vendor-specific Flyway V2 script. Production should use reviewed migrations, not startup initialization.
 
 ## Exercises
 1. Run the load twice with the **same** `fileName` but let the code add `runAt`. Then remove `runAt` and observe `JobInstanceAlreadyCompleteException` in the log.
 2. Make `loadPaymentsStep` fail (delete the file after staging). Read `BATCH_STEP_EXECUTION` and the exit message; confirm the file went to `data/fail`.
 3. Add a `JobParametersValidator` requiring `fileName` to end with `.csv`.
 4. Add a `JobExecutionDecider` that routes to a "send alert" tasklet when `skipCount > 3`.
+5. Inspect the H2 and PostgreSQL metadata migrations: compare them to the Spring Batch 6.1 schema scripts and explain how a Batch upgrade should be represented by a new Flyway migration.
