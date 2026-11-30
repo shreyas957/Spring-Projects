@@ -1,71 +1,74 @@
-# 05 - Spring Boot Core (Boot 4.2): Config, Profiles, Secrets, Actuator, Security, Logging
+# 05 - Spring Boot Configuration and Application Infrastructure
 
-## 1. Auto-configuration
-- `@SpringBootApplication` = `@Configuration` + `@EnableAutoConfiguration` + `@ComponentScan(basePackages = app package)`. Your project uses `scanBasePackages = ...` to also scan shared internal packages (e.g. from internal starters).
-- Auto-configuration classes are listed in `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` inside each jar. They are `@ConditionalOnClass / OnBean / OnMissingBean / OnProperty`, i.e. **"back off if you define your own"** (the reason our `DataSourceConfig` replaces Boot's datasource).
-- **Excluding**: `spring.autoconfigure.exclude=<fully.qualified.Config>` or `@SpringBootApplication(exclude=...)`. This lab does not include Spring Security, so security auto-configuration is absent rather than explicitly excluded.
-- **See what happened**: run with `--debug` (conditions report: "positive/negative matches") or Actuator `/actuator/conditions`. This is THE tool to learn an unknown project.
-- **Boot 4 modularization**: Boot 3's one big `spring-boot-autoconfigure` was split into per-technology modules (e.g. `spring-boot-batch-jdbc`, `spring-boot-jdbc`, `spring-boot-hibernate`, `spring-boot-webmvc`...). Consequences: new starters (`spring-boot-starter-webmvc`, `-batch-jdbc`, `-flyway`...), many auto-config/test annotation classes moved packages, and test slices need their own test starters.
+## Start with the concept: Boot assembles an application from conditions
 
-## 2. Externalized configuration
-Property sources, **later wins** (simplified, highest first):
-1. command line `--key=value`
-2. `SPRING_APPLICATION_JSON`, system properties (`-Dkey=value`), **OS environment variables** (`LAB_FEED_CHUNK_SIZE`)
-3. config data files: `application-{profile}.properties/yml` over `application.properties/yml`; files outside the jar over inside
-4. `@PropertySource`, defaults
+Spring Boot provides sensible infrastructure when the classpath, configuration, and existing beans indicate that a feature is wanted. Auto-configuration is conditional, not magical: it examines available classes, properties, and beans, then creates defaults only when its conditions match. Defining an application-specific bean can cause a default to back off.
 
-- Locations: `spring.config.location` **replaces** the default search paths; `spring.config.additional-location` **adds**; `spring.config.import=optional:file:./extra.properties` imports more. A separate work application uses `config/fcs-hk/batch/<env>/` as an example external config directory; this lab does not.
-- **Relaxed binding**: `lab.feed.chunk-size` = `lab.feed.chunkSize` = env `LAB_FEED_CHUNKSIZE`/`LAB_FEED_CHUNK_SIZE`.
-- `@Value("${key:default}")` for a single value; **`@ConfigurationProperties(prefix)`** for structured, typed, validated, documented config (lab `FeedProperties` record). Add `@Validated` + constraints to fail fast on bad config.
-- `spring-boot-configuration-processor` (annotation processor) generates `META-INF/spring-configuration-metadata.json` => IDE auto-complete + docs for your properties. Add it as `annotationProcessor("org.springframework.boot:spring-boot-configuration-processor")` (Lombok first).
-- Placeholders `${other.key}`; secrets never in git.
+This model helps explain why adding a starter can change application behavior and why an explicit configuration can replace a default. When something unexpected appears or fails to appear, inspect the condition evaluation report (`--debug`) and the beans/configuration actually loaded before adding more configuration.
 
-## 3. Profiles and environment promotion
-Your repo has `sit`, `uat`, `uat2`, `prod`, `dr` folders.
-- Activate: `--spring.profiles.active=uat` / env `SPRING_PROFILES_ACTIVE`. Profile files overlay the base file.
-- `@Profile("prod")` on beans; `spring.profiles.group.prod=prod,metrics` for bundles.
-- Promotion = the **same artifact** (jar) moves sit -> uat -> prod; **only config differs**. Anti-patterns: building a jar per environment; hard-coded hostnames in code; prod-only code paths nobody tested.
-- `dr` (disaster recovery) configs must be kept in sync and **exercised** - a DR config that is never run is a guess.
-- Lab: `application-postgres.properties` overrides the datasources.
+In Boot 4, many auto-configuration areas are separated into technology-specific modules and starters. When migrating or following a tutorial, confirm the starter, package, and configuration API against the version being used.
 
-## 4. Jasypt (encrypted properties) - work-project note
-```properties
-db.password=ENC(Zm9vYmFy...)          # ciphertext in the file
-jasypt.encryptor.password=...         # the key that decrypts it  <-- the weak point
+## Configuration is how one artifact runs in different environments
+
+The application should usually be the same artifact in development, test, staging, and production. Environment-specific endpoints and credentials are supplied through configuration rather than branches in application code. Spring Boot combines property sources according to precedence, with command-line arguments and environment/system inputs overriding ordinary config files in common deployments.
+
+Profiles are useful for selecting environment-specific beans or property files, but should not become a way to build different application logic for every environment. Keep configuration typed and validated where possible:
+
+```java
+@ConfigurationProperties(prefix = "lab.feed")
+public record FeedProperties(int chunkSize, int skipLimit, Paths paths) {
+    // Validate configuration so invalid values fail at startup.
+}
 ```
-- `@EnableEncryptableProperties` (jasypt-spring-boot) wraps property sources so `ENC(...)` values are decrypted transparently.
-- **Your note: `jasypt.encryptor.password` is in plaintext in `sit/config/application.properties`.** That defeats the purpose: anyone with the file has key and ciphertext. Fix: supply it from outside the repo - env var `JASYPT_ENCRYPTOR_PASSWORD`, `-Djasypt.encryptor.password`, a mounted secret, or the platform's secret store. Say so to your team (that is what "Flag this to your team" means). Also think about key rotation and different keys per environment.
-- Better still: don't keep static secrets at all - fetch them at runtime from a secrets manager such as HashiCorp Vault (Spring Cloud Vault / Spring Vault, short-lived dynamic DB credentials).
-- Compatibility: confirm the jasypt-spring-boot release you use supports Boot 4 / Spring 7 before upgrading (it is a third-party library, not part of Boot).
-- Lab does not include Jasypt on purpose. In a batch app, a compatible Jasypt property-source integration decrypts values before Spring binds datasource or job configuration; no Spring Batch-specific encryption hook is needed. Verify the library supports the selected Boot/Spring version before adding it. Keep the encryption key outside the repo (for example, `JASYPT_ENCRYPTOR_PASSWORD` from a secret manager); never pass it as a job parameter or log it. Prefer a supported secrets manager and short-lived credentials where available.
 
-## 5. Actuator
-- By default, only `health` is exposed over HTTP; exposure is not the same as authentication. This lab exposes `health,info,metrics` and has no Spring Security dependency, so protect the management port/network externally when needed.
-- Do not expose `shutdown` casually: it stops the app with one POST and should remain disabled or be protected by authentication and network controls.
-- `health` groups: liveness/readiness for Kubernetes (`management.endpoint.health.probes.enabled=true`). Custom `HealthIndicator` beans add checks.
-- `metrics` (Micrometer): JVM, Hikari (`hikaricp.connections.*`), HTTP, Spring Batch (`spring.batch.job`, `spring.batch.step`). Export to Prometheus/OTLP (Boot 4.2 can configure OTLP once under `management.opentelemetry.otlp` for traces, logs, metrics).
-- Separate management port: `management.server.port=8081`.
+`@Value` suits a small number of individual values. `@ConfigurationProperties` makes a related set of settings discoverable, type-safe, and amenable to validation. Environment-variable names use relaxed binding conventions; verify the exact name where values are deployment-critical.
 
-## 6. Spring Security (not included in this lab)
-- Without a Security starter or upstream gateway, the lab's REST job triggers are unauthenticated. Adding `spring-boot-starter-security` activates Boot's security auto-configuration; in a typical servlet app this means a generated development user/password and default web protections, not a production authorization policy.
-- For a batch API, define a `SecurityFilterChain` with explicit `authorizeHttpRequests` rules for job-launch/status endpoints and Actuator. Use method security (`@EnableMethodSecurity`, `@PreAuthorize`) when authorization belongs at the service boundary. For bearer-token APIs, add the OAuth2 resource-server support and configure a real issuer/JWK source.
-- CSRF protection is relevant to cookie/session-authenticated browser clients; do not disable it merely because an endpoint is REST. A stateless bearer-token API can use a deliberate stateless configuration. Spring Security context is thread-bound: an `@Async` job launch does not automatically propagate the caller's security context; pass an audited caller identity explicitly if the job needs it.
-- Test authorized and denied launch requests with `spring-security-test`; `@WithMockUser` is useful for focused tests but does not replace end-to-end token/configuration checks.
+Important location distinctions:
 
-## 7. @EnableAsync and @EnableJpaAuditing
-Both are "switches": they register infrastructure (proxy post-processor / auditing listener). Without them `@Async` runs synchronously and `@CreatedDate` stays null - a classic "why is this null" bug. Details in 03 and 04.
+- `spring.config.location` replaces the default config search locations.
+- `spring.config.additional-location` adds locations to the defaults.
+- `spring.config.import` imports additional configuration resources.
 
-## 8. Logging with Logback
-- Boot logs via SLF4J -> Logback by default. `logging.level.<package>=DEBUG`, `logging.file.name`, `logging.pattern.*`.
-- `logging.config=classpath:logback.xml` can point to an explicit file; this lab's `logback-spring.xml` is read by Boot early and supports `<springProfile>` and `<springProperty>`.
-- `@Slf4j` (Lombok) creates `log`. Use parameterised messages: `log.info("x {}", v)`. Never log secrets or full payloads of customer data.
-- **MDC** adds context to every line: `MDC.put("jobExecutionId", ...)` + `%X{jobExecutionId}` in the pattern; propagate to async threads with a `TaskDecorator`.
-- Rolling files: `SizeAndTimeBasedRollingPolicy`; in containers log to stdout instead.
+Avoid putting credentials in source control, build logs, job parameters, or diagnostic output. Encrypted text alone is not protection if the decryption key is stored beside it.
 
-## Exercises
-1. Run with `--debug`; find why `DataSourceAutoConfiguration` shows "did not match" in the lab.
-2. Override `lab.feed.chunk-size` through (a) properties, (b) env var, (c) `--` argument; confirm the precedence order.
-3. Add `@Validated` + `@Min(1)` to `FeedProperties.chunkSize` and start with `0`.
-4. Add `jasypt` (or Vault) for the DB password; keep the key out of the repo.
-5. Add `<springProfile name="prod">` with a rolling file appender.
-6. Add Spring Security only in an exercise branch: protect `POST /api/jobs/**`, leave the intended health endpoint public, and test both an allowed and denied launch.
+## Secrets need a trust boundary
+
+An encrypted-property library can decrypt a value during configuration binding, but it cannot protect a key that is also committed in plaintext. Supply keys through a secret manager, protected environment injection, or mounted secret with suitable access controls. Prefer short-lived or dynamically issued credentials where the platform supports them. Confirm that any third-party encryption integration supports the Boot and Spring versions in use.
+
+The lab does not include Jasypt. That keeps optional security exercises out of the default runtime and avoids implying that encryption at rest in a properties file solves secret management.
+
+## Actuator and logging make runtime behavior observable
+
+Actuator endpoints expose operational information such as health and metrics. Exposure and authorization are separate concerns: an endpoint should not be reachable by an untrusted caller simply because it is useful for monitoring. Keep the exposed set minimal, protect the management network, and do not expose destructive operations such as shutdown without a strong reason and controls.
+
+Metrics can reveal request latency, pool saturation, and Batch activity. Use them with logs and repository execution history: metrics describe trends, while a specific job execution describes one run.
+
+Logging should support diagnosis without leaking secrets or sensitive record payloads. Structured identifiers such as job execution IDs make logs easier to correlate. MDC is thread-local, so async launch requires an explicit context propagation strategy if correlation values should follow the job to its worker thread. In container environments, logging to stdout is often simpler than managing local rolling files.
+
+The lab uses `logback-spring.xml`, which allows Spring profile and property-aware configuration. Parameterized SLF4J logging avoids unnecessary string construction:
+
+```java
+log.info("Starting job {} for {}", jobName, key);
+```
+
+## Async is a threading choice, not a durability guarantee
+
+`@EnableAsync` activates proxy-based asynchronous method execution. An `@Async` call runs on an executor thread only when it crosses the Spring proxy; self-invocation bypasses the proxy. Use a named, bounded executor so work and resource use are controlled. Async `void` calls cannot return a job result or exception to the request thread, so persist or expose the execution identity and record failures in a durable, observable place.
+
+Batch job execution state belongs in the Batch repository; do not confuse it with the executor's lifecycle or an in-memory lookup cache.
+
+## Security belongs at clear boundaries
+
+The lab's trigger API is an educational example, not a production security policy. A production service should authenticate callers, authorize which jobs and parameters they may submit, validate file names and paths, rate-limit or otherwise control launches, and audit who initiated each execution.
+
+Adding Spring Security activates defaults, but defaults are not a complete authorization design. Define explicit rules for job endpoints and Actuator. CSRF decisions depend on the authentication style and client; do not disable it merely because an endpoint accepts JSON. For bearer-token APIs, configure and test a resource-server trust relationship. Async execution does not automatically preserve the request's security context; pass the minimal audited caller identity as explicit job metadata if needed.
+
+## Where to look and what to try
+
+- `BatchLabApplication`: application entry point and enabled infrastructure.
+- `FeedProperties`: typed feed settings.
+- `AsyncConfig`: executor.
+- `application.properties` and `application-postgres.properties`: environment configuration.
+- `logback-spring.xml`: logging.
+
+Exercises: inspect the auto-configuration report; override a property through multiple sources; add validation to a setting; configure Actuator exposure deliberately; and protect the launch endpoint in an optional security exercise.

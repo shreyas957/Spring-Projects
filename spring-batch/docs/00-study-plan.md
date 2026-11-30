@@ -1,58 +1,56 @@
-# 00 - Study Plan
+# 00 - Study Plan and Topic Map
 
-Goal: understand every technology in your project's "learning map" (Spring Batch first, then the stack around it) on **Spring Boot 4.2.0 / Spring Framework 7 / Spring Batch 6.x**.
+## Learning map
 
-**Method (your style):** read the note -> open the matching code in this lab -> run it -> do the exercise. One project, one README per topic.
-
-| Your map | Topics | Note | Lab code |
+| Area | Concepts | Notes | Lab entry points |
 |---|---|---|---|
-| P1 Spring Batch | chunk processing, fault tolerance, flow control, job params/identity, step/job scope, async launch, transaction managers | 01, 02, 03 | `spring-batch/src/main/java/com/example/batch/batch`, `service/JobTriggerService` |
-| P2 Data & persistence | JPA/Hibernate, multiple datasources, batch JDBC repository, JDBC batch writing, HikariCP, Flyway, schema/search path | 04 | `config/DataSourceConfig`, `batch/config/OutboxJobConfig`, `src/main/resources/db/migration` |
-| P3 File processing | FlatFileItemReader, tokenizers, validation, listeners, `java.nio` file handling | 02, 03 | `PaymentLoadJobConfig`, `batch/listener`, `FileMoveTasklet` |
-| P4 Boot core | auto-config, externalized config, profiles, Jasypt, Actuator, Security, Async/Auditing, Logback | 05 | `spring-batch/src/main/resources/application*.properties`, `FeedProperties`, `logback-spring.xml` |
-| P5 API layer | Web MVC, Jackson, bean validation | 06 | `spring-batch/src/main/java/com/example/batch/web` |
-| P6 Supporting libs | Lombok, MapStruct, JEXL, internal starters | 06 | `PaymentMapper`, `build.gradle.kts`; JEXL/internal starters are notes-only |
-| P7 Engineering | Gradle multi-project, Sonar, tests | 06 | root `build.gradle.kts`, `spring-batch/src/test`; multi-project/Sonar are exercises |
-| (new in Boot 4 / Batch 6) | what changed vs the Boot 3 code you read at work | 07 | everywhere |
+| Spring Batch core | Jobs, steps, job identity, restart, flow, scopes | [01](01-job-step-flow-params.md) | `batch/config/PaymentLoadJobConfig`, `service/JobTriggerService` |
+| Item processing | Chunk transactions, readers, processors, writers, restart state | [02](02-chunk-processing-and-io.md) | `PaymentLoadJobConfig`, `PaymentProcessor`, `OutboxJobConfig` |
+| Reliability | Skip, retry, rollback, listeners, idempotency, graceful stop | [03](03-fault-tolerance-listeners-scaling.md) | `batch/listener`, `FileMoveTasklet` |
+| Persistence | JPA/JDBC, data sources, transaction managers, Flyway, HikariCP | [04](04-data-persistence-datasources.md) | `config/DataSourceConfig`, `db/migration`, `OutboxJobConfig` |
+| Boot application | Auto-configuration, configuration, profiles, secrets, Actuator, logging | [05](05-spring-boot-core.md) | `application*.properties`, `FeedProperties`, `logback-spring.xml` |
+| Application engineering | REST, validation, libraries, Gradle, tests, static analysis | [06](06-api-libs-engineering.md) | `web`, `PaymentMapper`, `build.gradle.kts`, `src/test` |
+| Version awareness | Boot 4 / Batch 6 changes, common errors, review | [07](07-boot4-batch6-delta-and-cheatsheet.md) | The whole lab |
 
-## Schedule
+## Suggested sessions
 
-| Session | Read | Do (in the lab) | You are done when you can... |
+| Session | Study | Practice | Check your understanding |
 |---|---|---|---|
-| 1 | 01 sections 1-4 | Run the app, load the sample file, call `/status`, inspect `BATCH_*` tables in the H2 console / psql | draw Job -> JobInstance -> JobExecution -> StepExecution |
-| 2 | 01 sections 5-9 | Re-run the same file name, then change identifying params | explain `JobInstanceAlreadyCompleteException` and restart |
-| 3 | 02 sections 1-4 | Change `lab.feed.chunk-size` to 1, 3, 100; watch commits/logs | explain what one chunk transaction contains |
-| 4 | 02 sections 5-8 | Add a fixed-width reader (exercise 4) | pick Cursor vs Paging reader; explain the paging trap |
-| 5 | 03 sections 1-4 | Add a bad row, raise/lower `skip-limit`; add a retry demo | explain skip vs retry vs filter, scan mode |
-| 6 | 03 sections 5-8 | Add `@JobScope`; make the load step multi-threaded (exercise 6) | explain scopes, threads and restart safety |
-| 7 | 04 | Switch to the `postgres` profile with docker compose; inspect Flyway history and `BATCH_*` tables | explain 2 datasources, 2 tx managers, vendor-specific metadata migrations |
-| 8 | 05 | Add a profile `uat`, override a property with an env var | explain property precedence and Jasypt risks |
-| 9 | 06 | Hit the API with curl, break validation on purpose, run the tests | read an unknown internal starter's source |
-| 10 | 07 | Review cheat sheet; do the "explain it to a teammate" quiz | answer every quiz question without notes |
+| 1 | 01: job model and identity | Run a load; inspect its execution and step results | Explain the difference between a job definition, instance, and execution |
+| 2 | 01: flow and scopes | Run the same identifying parameters twice; inspect late-bound beans | Explain how a restart differs from a new business run |
+| 3 | 02: chunk processing | Change `lab.feed.chunk-size`; inspect counts and logs | Describe what is committed together and what a rollback affects |
+| 4 | 02: readers and writers | Compare the file reader and outbox paging reader | Explain reader state and why paging needs a stable sort |
+| 5 | 03: fault tolerance | Change the skip limit and test malformed input | Distinguish filtering, skipping, retrying, and restarting |
+| 6 | 03: operations | Trace the file lifecycle and reason about duplicate launches | Describe the idempotency boundary and what must survive a restart |
+| 7 | 04: persistence | Run with PostgreSQL and inspect migration history | Explain which database and transaction manager each component uses |
+| 8 | 05: configuration | Override a setting with a profile, environment variable, and argument | Explain configuration precedence and where secrets belong |
+| 9 | 06: API and testing | Call the endpoints and run the test suite | Explain the API contract and what each test level proves |
+| 10 | 07: consolidate | Use the quiz and reference sheet | Explain a complete job execution without relying on code keywords |
 
-## Follow-up exercises (not wired into the lab)
+## Exercises beyond the core lab
 
-The core schedule covers Spring Batch and the supporting code already present. These follow-ups deliberately add optional tools without making them required dependencies of the lab:
+These are optional design exercises, not dependencies the lab needs in order to run:
 
-| Topic | Batch-focused exercise | Completion check |
+| Topic | Exercise | Completion check |
 |---|---|---|
-| Jasypt | Encrypt the PostgreSQL datasource password; supply the decryption key outside source control and verify the batch app connects | No key/ciphertext pair in source control; startup fails clearly without the key |
-| Spring Security | Protect the job-launch API with a role, leave only intended health checks public, and add security tests | Unauthenticated/unauthorized launch requests are rejected; authorized launch still starts the job |
-| JEXL | Evaluate a trusted, versioned rule in a processor using a constrained context; compile/cache it once | Unit tests cover matching, non-matching and invalid rules; job restart sees a stable rule version |
-| Gradle multi-project | Move shared domain code to a library and keep job config, API and the Boot entry point in one executable module | `:batch-app:test` and `:batch-app:bootRun` work via a project dependency |
-| SonarQube | Generate JaCoCo XML for unit and batch integration tests, then analyze the batch module | Analysis imports the report and the quality gate is visible without committing credentials |
+| Fixed-width files | Add a second input format and select it with a job parameter | Correct parsing and tests for both formats |
+| Trailer totals | Validate a file trailer against processed business records | A mismatch fails visibly and is covered by a test |
+| Partitioning | Divide a large input into independent, restartable ranges | Each partition has isolated state and produces no duplicate writes |
+| Scheduling | Trigger a job with a scheduler or external orchestrator | Concurrent application instances cannot accidentally duplicate work |
+| PostgreSQL testing | Run an integration test against PostgreSQL using Testcontainers | The test verifies vendor-specific behavior, not just H2 compatibility |
+| Security | Protect job trigger and status endpoints | Allowed and denied requests are both tested |
+| Secrets | Load database credentials from an external secret provider | No plaintext key or credential is stored in source control |
+| Rule evaluation | Apply a trusted, versioned business rule in a processor | A restart uses the same rule version as the original execution |
 
-Other useful extensions already mentioned in the notes: partitioning, fixed-width input/trailer totals, second JPA datasource, scheduler coordination (ShedLock), and a PostgreSQL Testcontainers test.
+## Questions to be able to answer
 
-## Things every Spring Batch developer must know
-
-You asked for nothing to be left out. These are not in the screenshots but come up in every real batch project; each is covered in the notes:
-
-1. **Restartability & ExecutionContext** (01, 02) - why `name(...)` on readers matters.
-2. **Idempotency** (03) - what happens when the same file is processed twice.
-3. **Scaling** (03) - multi-threaded step, parallel flows, partitioning, remote chunking.
-4. **Scheduling & triggering** (03) - `@Scheduled`, cron, external schedulers, preventing double runs.
-5. **Monitoring** (03, 05) - Micrometer metrics, JFR events, logging with MDC.
-6. **Graceful stop** (03) - stopping a running job safely.
-7. **Testing batch** (06).
-8. **Security of the trigger API & secrets** (05, 06).
+1. Which parameters define a logical job instance, and which only describe an attempt?
+2. What state does a reader save so it can continue after a restart?
+3. Which work is atomic in a chunk, and what happens if a later chunk fails?
+4. Why are an invalid item and an irrelevant item handled differently?
+5. Why can a paging reader skip rows if the job changes the query's filter?
+6. What makes a job safe to retry after an application crash?
+7. Which transaction manager controls a step's business writes?
+8. What does the job repository remember that the application status registry does not?
+9. Which configuration belongs in source control, and which must be supplied at runtime?
+10. Which version-specific APIs in this lab differ from the code you see in Boot 3 / Batch 5?

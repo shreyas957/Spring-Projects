@@ -1,0 +1,67 @@
+openapi: 3.0.0
+info:
+  title: open-api-export
+  version: 1.0.0
+paths:
+  /api/jobs/payment-load:
+    post:
+      summary: payment-load
+      operationId: >-
+        c_users_d1370244_onedrive_-_ncs_pte_ltd_documents_bruno_spring-batch_payment-load_yml
+      description: ''
+      responses:
+        '200':
+          description: ''
+      requestBody:
+        $ref: '#/components/requestBodies/payment-load'
+      servers:
+        - url: localhost:8080
+  /api/jobs/status:
+    get:
+      summary: job-status
+      operationId: >-
+        c_users_d1370244_onedrive_-_ncs_pte_ltd_documents_bruno_spring-batch_job-status_yml
+      description: ''
+      responses:
+        '200':
+          description: ''
+      parameters:
+        - name: key
+          in: query
+          description: ''
+          required: true
+          schema:
+            type: string
+          example: payments-20261129.csv
+      servers:
+        - url: localhost:8080
+  /api/jobs/outbox:
+    post:
+      summary: outbox
+      operationId: >-
+        c_users_d1370244_onedrive_-_ncs_pte_ltd_documents_bruno_spring-batch_outbox_yml
+      description: ''
+      responses:
+        '200':
+          description: ''
+      servers:
+        - url: localhost:8080
+servers: []
+components:
+  schemas:
+    payment-load:
+      type: object
+      properties:
+        fileName:
+          type: string
+      example:
+        fileName: payments-20261129.csv
+  requestBodies:
+    payment-load:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/payment-load'
+      description: ''
+      required: true
+  securitySchemes: {}

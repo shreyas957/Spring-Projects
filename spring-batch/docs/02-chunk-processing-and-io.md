@@ -1,113 +1,101 @@
-# 02 - Chunk Processing and Readers / Processors / Writers
+# 02 - Chunk Processing, Readers, Processors, and Writers
 
-## 1. The chunk loop (the core algorithm)
+## Start with the concept: bounded work, not one giant transaction
 
-```
-begin transaction
-   repeat chunkSize times:
-        item = reader.read()          // null => no more input
-        out  = processor.process(item) // null => filtered
-        collect out
-   writer.write(allCollectedItems)    // ONE call per chunk
-   save ExecutionContext, update StepExecution counts
+Batch inputs can contain thousands or millions of records. Holding the entire file and all database changes in one transaction would consume memory, hold locks for too long, and make recovery expensive. Chunk processing divides the stream into bounded groups. The framework reads and processes items individually, writes the accepted outputs together, and commits the group as a unit.
+
+If a later chunk fails, previously committed chunks remain durable; the current chunk is rolled back according to the transaction manager. The chunk size is therefore both a throughput and a recovery decision: very small chunks pay more transaction and metadata overhead, while very large chunks increase memory use and the amount of work that may need to be retried.
+
+```text
+begin chunk transaction
+  read items one at a time
+  process items one at a time
+  collect outputs (a null output is filtered)
+  write the outputs as a chunk
+  update execution state and counts
 commit
 ```
-- **One transaction per chunk**, not per item and not per step. A failure rolls back the current chunk only; committed chunks stay.
-- Read and process are **item by item**; write is **per chunk** (this is why `JdbcBatchItemWriter` can send a JDBC batch).
-- **Chunk size** = commit interval. Too small: many commits and metadata updates. Too big: big transactions, memory, long rollbacks, big re-processing after failure. Start at 100-1000, then measure. Lab: `lab.feed.chunk-size`.
-- Batch 6 ships a new chunk-step implementation (the old one is gone), built on Spring Framework 7 retry. The builder API you write is the same shape.
 
-## 2. Interfaces (Batch 6 packages: `org.springframework.batch.infrastructure.item.*`)
+The lab's `lab.feed.chunk-size` controls the load step's commit interval. Tune it by measuring database behavior, record size, failure cost, and concurrency rather than copying a universal number.
 
-```java
-interface ItemReader<T>    { T read() throws Exception; }                     // null = end
-interface ItemProcessor<I,O>{ O process(I item) throws Exception; }           // null = filter
-interface ItemWriter<T>    { void write(Chunk<? extends T> chunk) throws Exception; }
-interface ItemStream { void open(ExecutionContext c); void update(ExecutionContext c); void close(); }
-```
-**ItemStream** = lifecycle + restart state. Readers/writers that hold resources (files, cursors) implement it. On restart, `open()` receives the saved context and **skips ahead** (e.g. `FlatFileItemReader` stores `<name>.read.count`). That is why every stateful reader needs a **unique `name`**, and why `saveState(false)` is required for multi-threaded steps.
+## The reader/processor/writer roles are deliberately separate
 
-## 3. FlatFileItemReader (your P3 item)
+- **Reader:** obtains the next input item. Returning `null` signals end of input.
+- **Processor:** transforms, validates, enriches, or filters one item. Returning `null` means the item is intentionally excluded.
+- **Writer:** persists or publishes a group of transformed items. It receives the chunk, not a series of independent write calls.
 
-Pipeline per line: `Resource` -> `LineMapper` = `LineTokenizer` (line -> `FieldSet`) + `FieldSetMapper` (`FieldSet` -> object).
+This separation makes each part easier to test and lets Batch manage repetition, transaction boundaries, counts, and restart state around the pipeline. It also makes side effects in the processor risky: under rollback or retry, the same item may be processed again.
+
+In Batch 6, item APIs live under `org.springframework.batch.infrastructure.item.*`.
 
 ```java
-new FlatFileItemReaderBuilder<Row>()
-    .name("reader")
-    .resource(new FileSystemResource(path))
-    .linesToSkip(1)                                   // header
-    .delimited().delimiter(",").names("a","b","c")    // DelimitedLineTokenizer
-    .targetType(Row.class)                            // BeanWrapperFieldSetMapper
-    .build();
+ItemReader<Input> reader;                  // read() returns next item or null
+ItemProcessor<Input, Output> processor;    // process() returns output or null
+ItemWriter<Output> writer;                 // write(Chunk<? extends Output>)
 ```
-**Delimited vs fixed width**
+
+## Restartability is state plus stable input
+
+An `ItemStream` participates in open/update/close lifecycle and can save the reader's progress in the `ExecutionContext`. On restart, the reader uses that state to continue from a safe point. A reader needs a stable, unique `name` because its persisted state is keyed by its name. Restart behavior is only meaningful if the input itself is stable too: replacing a file in place while reusing the same job identity can make the saved position refer to different data.
 
 ```java
-// Fixed width: columns by position (1-based, inclusive)
-.fixedLength().columns(new Range(1,8), new Range(9,20), new Range(21,30)).names("id","name","amount")
+new FlatFileItemReaderBuilder<PaymentCsvRow>()
+        .name("paymentReader")
+        .resource(new FileSystemResource(path))
+        .linesToSkip(1)
+        .delimited().delimiter(",")
+        .names("paymentRef", "customerId", "amount", "currency", "valueDate")
+        .targetType(PaymentCsvRow.class)
+        .strict(true)
+        .build();
 ```
-- `DefaultLineMapper` is what `delimited()/fixedLength()` build for you; `DefaultLineMapper` + custom `FieldSetMapper` gives full control (e.g. `fs.readBigDecimal("amount")`, `fs.readDate("d","yyyyMMdd")`).
-- `strict(true)` (default): missing file = step fails. `strict(false)` = empty input.
-- Field-count mismatch / conversion error => `FlatFileParseException` (carries line number + raw line) - the usual **skippable** exception (lab: row `PAY-0004`).
-- **Header / trailer handling**:
-  - Skip lines: `linesToSkip(n)`, inspect them with `skippedLinesCallback(LineCallback)`.
-  - Comments: `comments("#")`.
-  - Trailer record with a control total: use `PatternMatchingCompositeLineMapper` (different tokenizer/mapper per line prefix) or read the trailer in a `StepExecutionListener.beforeStep` and compare against the final `writeCount` in `afterStep`.
-  - Writing files: `FlatFileItemWriter` has `headerCallback` / `footerCallback`.
-- Quoted fields: `.quoteCharacter('"')` on the tokenizer.
-- Encoding: `.encoding("UTF-8")`. Other readers: `StaxEventItemReader` (XML), `JsonItemReader`, `MultiResourceItemReader` (many files).
 
-## 4. Processors
-| Return | Meaning | Counted as |
+Step-scoped readers can be constructed for a job parameter such as the filename. Stateful readers should generally remain single-threaded unless the chosen reader's thread-safety and restart semantics are explicitly understood.
+
+## File formats are mapping pipelines
+
+A flat-file reader turns each line into a domain input object. A line mapper coordinates tokenization and field mapping: a tokenizer splits a line into fields, then a mapper converts those fields into an object. Delimited formats split by separator; fixed-width formats split by character positions. The format is a contract, so encoding, headers, quoting, date formats, and malformed records deserve explicit handling.
+
+The lab's CSV uses a header and a delimited tokenizer. For a fixed-width feed, define column ranges. For irregular records or trailer totals, use a custom line mapper or dedicated reader logic rather than pretending every line has the same shape. A strict reader fails on a missing file; a non-strict reader can treat a missing file as empty input, which is only correct if that matches the business contract.
+
+Malformed fields commonly produce a `FlatFileParseException` containing line number and source text. That exception can be classified as skippable, but the decision to skip a bad record is a business/data-quality policy, not just a parsing convenience.
+
+## Processing and writing have distinct meanings
+
+An accepted processor output is passed to the writer. Returning `null` means “valid but not relevant to this output”; it contributes to filtering, not skipping. Throwing an exception indicates a problem; whether the step skips, retries, or fails depends on the fault-tolerance policy described in [03](03-fault-tolerance-listeners-scaling.md).
+
+Keep processors deterministic and free of irreversible external side effects. If a processor sends a message and the chunk later rolls back, a retry can send it twice. Put external effects behind idempotent writes, an outbox, or a separately designed delivery step.
+
+Writer choice reflects persistence needs:
+
+| Writer | Best fit | Important consideration |
 |---|---|---|
-| object | pass to writer | `processSkip` no, `writeCount` yes |
-| `null` | **filter** this item | `filterCount` |
-| throw skippable exception | **skip** | `skipCount` (+ `SkipListener`) |
-| throw other exception | step fails | - |
+| `JdbcBatchItemWriter` | Direct SQL with efficient JDBC batches | Use the data source managed by the step transaction |
+| `JpaItemWriter` | Writing managed domain entities through JPA | `persist` and `merge` have different semantics and costs |
+| `RepositoryItemWriter` | Reusing a Spring Data repository | Confirm the repository call and flush behavior for the workload |
+| `FlatFileItemWriter` | Producing a file | Define encoding, restart behavior, and whether output is appendable |
+| `CompositeItemWriter` | Sending the same chunk to multiple delegates | All delegates need compatible transaction/retry behavior |
 
-- Chain processors: `CompositeItemProcessor` (validate -> enrich -> map). Validation helper: `ValidatingItemProcessor` + `Validator` (`BeanValidatingItemProcessor` for Jakarta annotations) - the lab validates manually to keep the exception type under our control. Separate from this lab, your work project notes mention an internal `BeanValidator` starter and a `json-schema-validator` module exclusion; treat those as project-specific and inspect their dependency graph before changing exclusions.
-- Processors must be **idempotent**: with fault tolerance (rollback + re-process), an item can be processed more than once. No external side effects (emails, REST POSTs) in a processor.
+The load job uses `JpaItemWriter` to persist payments. The outbox job uses JDBC batching for outbox rows and updates payment status in a later step.
 
-## 5. Database readers
+## Database readers and the paging trap
 
-| Reader | How | Use when |
-|---|---|---|
-| `JdbcCursorItemReader` | one open `ResultSet`, streams rows | large reads, single thread, **needs a connection held for the whole step** |
-| `JdbcPagingItemReader` | repeated queries "page N" (`sortKeys` mandatory) | thread-safe, restart-friendly, no long-held cursor |
-| `JpaPagingItemReader` / `RepositoryItemReader` | same idea via JPA / Spring Data | you already have entities/repositories (lab: `newPaymentReader`) |
+A cursor reader holds a result set/connection while it streams rows, which can suit large sequential reads but affects connection usage and concurrency. A paging reader issues repeated queries and needs a stable unique sort order so records are not duplicated or skipped between pages. JPA and repository readers offer similar paging approaches at a higher abstraction level.
 
-```java
-new JdbcPagingItemReaderBuilder<Payment>()
-    .name("pagingReader").dataSource(ds).pageSize(100)
-    .selectClause("select payment_ref, amount").fromClause("from payments").whereClause("where status = :s")
-    .sortKeys(Map.of("payment_ref", Order.ASCENDING)).parameterValues(Map.of("s", "NEW"))
-    .rowMapper(new BeanPropertyRowMapper<>(Payment.class)).build();
-```
-**The paging trap (lab `OutboxJobConfig`):** if the step changes the data the query filters on, later pages shift and rows are silently missed. Fixes: separate the status update into a later step (lab), use a cursor reader, or keep reading "page 0" with a "status = NEW" filter that shrinks.
-Always set a **stable, unique sort**; keep `pageSize == chunkSize`.
+The subtle risk is changing the result set while paging through it. If page 0 is read, the job updates those rows so they no longer match the filter, and then asks for page 1 using an offset, the remaining rows may have shifted toward page 0. Some can be missed. The lab avoids this by marking payments sent in a separate step after publishing. Other designs include keyset-based partitioning, an immutable input set, or a cursor where appropriate.
 
-## 6. Writers
-- **`JdbcBatchItemWriter`**: named-parameter SQL, executes as a **JDBC batch** per chunk. `.beanMapped()` (getters!) or `.columnMapped()` (Map items) or `.itemSqlParameterSourceProvider(...)`. `assertUpdates(true)` fails if a row count is 0 (catches lost updates). Faster than JPA for pure inserts.
-- **`JpaItemWriter`**: `persist` (`usePersist(true)`, new entities with assigned ids) or `merge` (default; extra SELECTs). Calls `flush()` at chunk end. Pair with `hibernate.jdbc.batch_size` + `order_inserts` for real batching. Identity (auto-increment) ids **disable** Hibernate insert batching; sequences with `allocationSize` keep it.
-- `RepositoryItemWriter` (calls `repository.save`), `FlatFileItemWriter`, `JsonFileItemWriter`, `KafkaItemWriter`...
-- **`CompositeItemWriter`** writes to all delegates (lab). **`ClassifierCompositeItemWriter`** routes each item to one delegate by a classifier (e.g. by currency).
-- Writers see the **whole chunk** at once. If a write fails, the framework cannot know which item caused it => "scan mode" (see 03).
+Do not assume `pageSize == chunkSize` solves the changing-result-set problem. Stable ordering and a stable query result during the read phase are the key requirements.
 
-## 7. JDBC / JPA in the same transaction
-Lab: `JpaTransactionManager` (primary) on `feedDataSource` lets JPA writers **and** JDBC writers/tasklets on that datasource share the transaction. A writer on the *other* datasource is **not** covered (no XA).
+## Transaction boundaries and tuning
 
-## 8. Cheat table: which exception does what
+The step's transaction manager must control the data source used by the writer for rollback to cover business writes. In the lab, JPA and JDBC operations use the feed database under the selected transaction manager. A second data source is not automatically part of the same transaction; coordinating multiple databases atomically requires a deliberate distributed transaction design or, more commonly, an outbox/compensation strategy.
 
-| Where | Typical exception | Default | Lab config |
-|---|---|---|---|
-| reader | `FlatFileParseException` | fails step | skip |
-| processor | validation / lookup | fails step | skip (+ `null` for filter) |
-| writer | constraint violation | fails step | not skipped (fails the step) |
-| infrastructure | deadlock / timeout (`TransientDataAccessException`) | fails step | retry 3x |
+The main tuning levers are chunk size, reader strategy, SQL/index design, connection pool capacity, and measured concurrency. Measure end-to-end throughput and failure behavior; a fast path that cannot restart safely is usually not a production improvement.
 
-## Exercises
-1. Set `chunk-size=1` and `=100`; compare log timing and `commitCount` (step listener log).
-2. Add a **fixed-width** variant of the file and a second reader bean; load it with a new job parameter `format=fixed`.
-3. Replace `RepositoryItemReader` with `JdbcPagingItemReader`; then *reproduce* the paging trap by making the writer flip `status` in the same step. Count what is lost.
-4. Switch `paymentWriter` from `JpaItemWriter` to `JdbcBatchItemWriter`; compare number of statements (enable `spring.jpa.show-sql` or P6Spy-like logging).
-5. Add a trailer line `TRAILER,5` and verify it against `writeCount` in `afterStep` (fail the step on mismatch).
+## Where to look and what to try
+
+- `PaymentLoadJobConfig.paymentReader`: step-scoped file reader and restart name.
+- `PaymentProcessor`: validation, enrichment, and filtering.
+- `OutboxJobConfig`: paging reader, chunk writer, and status-update step.
+
+Exercises: compare chunk sizes and commit counts; add a fixed-width reader; reproduce the paging trap in a test; compare JDBC and JPA write behavior; and verify a trailer total against the processed business count.

@@ -1,96 +1,108 @@
-# 07 - What Changed in Boot 4 / Spring Batch 6, Cheat Sheet, Gotchas, Quiz
+# 07 - Boot 4 and Batch 6: Version Notes and Reference
 
-Why this note: most code you will read at work is Boot 3 / Batch 5. Tutorials online are mostly Boot 3. You are learning on Boot 4.2, so know the delta.
+## Start with the concept: framework versions change the shape of the APIs
 
-## 1. Versions in this lab
-The build resolves Spring Boot 4.2.0 and Spring Batch 6.1.0 -> Spring Framework 7, Spring Data 4, Hibernate 7, Jakarta EE 11 baseline, Jackson 3, JSpecify nullability. Java 17+ is required; the project uses Java 21.
+A tutorial is only useful when its assumptions match the dependencies in the application. Spring Boot manages compatible Spring Framework, Spring Batch, persistence, web, and JSON libraries. A major upgrade can move packages, remove deprecated APIs, split starters, and change default infrastructure. First identify the actual resolved versions, then use migration documentation for that release rather than relying on an old code snippet.
 
-## 2. Spring Batch 5 -> 6 cheat table
+This lab targets Spring Boot 4.2.0 and Spring Batch 6.1.0, with Java 21. Verify the project's version catalog and resolved Gradle dependencies if the build changes; do not treat this note as a substitute for official migration guides.
 
-| Topic | Batch 5 | Batch 6 |
-|---|---|---|
-| Item classes | `org.springframework.batch.item.*` | `org.springframework.batch.infrastructure.item.*` (all `infrastructure` module) |
-| Repeat classes | `org.springframework.batch.repeat.*` | `org.springframework.batch.infrastructure.repeat.*` |
-| `Job`, `JobExecution`... | `org.springframework.batch.core` | `...core.job` |
-| `Step`, `StepExecution`, `StepContribution` | `...core` | `...core.step` |
-| Listeners | `...core` | `...core.listener` |
-| `JobParameters*` | `...core` | `...core.job.parameters` |
-| Launching | `JobLauncher.run(job, params)` | `JobOperator.start(job, params)` (JobLauncher deprecated) |
-| Reading history | `JobExplorer` | merged into `JobRepository` |
-| `@EnableBatchProcessing` | JDBC-centric (`dataSourceRef`) | generic; JDBC via `@EnableJdbcJobRepository`, Mongo via `@EnableMongoJobRepository` |
-| `DefaultBatchConfiguration` | JDBC + in-memory DB | **resourceless** repository (no DB needed) |
-| Job registry | needed `JobRegistrySmartInitializingSingleton` | `MapJobRegistry` auto-populates (optional) |
-| Chunk step | legacy `SimpleStepBuilder` | new implementation, stable; `chunk(n)` then `.transactionManager(tm)` (tm optional) |
-| Retry | Spring Retry library | Spring Framework 7 core retry (`RetryPolicy.builder()`) |
-| Concurrency | queue-less | bounded queue between producer and consumers |
-| Command line | `CommandLineJobRunner` | `CommandLineJobOperator` |
-| Ops | - | graceful stop propagation, `JobOperator.recover`, JFR events |
-| `ChunkListener` | `beforeChunk(ChunkContext)` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError(Exception, Chunk)` (ChunkContext versions deprecated) |
+## Conceptual differences to keep in mind
 
-If your IDE says "cannot resolve `org.springframework.batch.item.ItemReader`": that is the package move - search `infrastructure.item`.
+### Batch metadata and repository choice
 
-## 3. Boot 3 -> 4 cheat table
+Batch 6 offers repository configurations beyond the JDBC setup familiar from earlier versions, including resourceless operation for cases that do not need durable history or restartability. A repository choice is a behavior choice: resourceless metadata cannot provide the same history and recovery characteristics as a JDBC repository. This lab uses a JDBC repository and versioned metadata schema.
 
-| Topic | Boot 3 | Boot 4 |
-|---|---|---|
-| Web starter | `spring-boot-starter-web` | `spring-boot-starter-webmvc` |
-| Batch starter | `spring-boot-starter-batch` (JDBC) | `spring-boot-starter-batch-jdbc` (JDBC repo); `spring-boot-starter-batch` = resourceless |
-| Flyway | `flyway-core` auto-config | `spring-boot-starter-flyway` |
-| Test slices | all in `spring-boot-starter-test` | per-technology test starters (e.g. webmvc-test) and moved packages |
-| JSON | Jackson 2 (`com.fasterxml.jackson.databind`) | Jackson 3 (`tools.jackson...`) |
-| Null-safety | Spring `@Nullable` | JSpecify `@Nullable` |
-| Auto-config jar | one `spring-boot-autoconfigure` | many `spring-boot-<tech>` modules |
-| Deprecated 3.x APIs | present | removed |
+### Launch and exploration APIs
 
-## 4. Spring Batch commands you will type daily (cheat sheet)
-```java
-new JobBuilder("job", repo).start(a).next(b).build();                       // linear
-.start(a).on("FAILED").to(x).from(a).on("*").to(b).end()                    // conditional
-new StepBuilder("s", repo).<I,O>chunk(100).transactionManager(tm).reader(r).processor(p).writer(w).build();
-new StepBuilder("t", repo).tasklet(tasklet, tm).build();
-.faultTolerant().skip(X.class).skipLimit(10).retryPolicy(policy)
-.taskExecutor(exec)                                                         // multi-threaded step
-jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParameters());
-@StepScope + @Value("#{jobParameters['k']}")                                // late binding
+Batch 6 centers operational job actions around `JobOperator`; APIs and packages have evolved from older `JobLauncher`-centric examples. Consult the current API for launch, stop, restart, and recovery semantics. Do not assume a method with a familiar name has identical behavior across major versions.
+
+### Item APIs and package organization
+
+Batch 6 reorganized item and repeat infrastructure packages. When an older tutorial import cannot be resolved, search the current release documentation and dependency Javadocs rather than adding an old artifact or copying packages blindly.
+
+### Boot starters and JSON integration
+
+Boot 4 splits more functionality into focused technology starters and has updated its Jackson integration. Test support is also more modular. Use the starter and mapper APIs that match the resolved Boot version.
+
+## Quick reference: the execution concepts
+
+```text
+JobInstance = job name + identifying parameters
+JobExecution = one attempt at that instance
+StepExecution = one attempt at a step
+ExecutionContext = persisted restart state
+
+Chunk = read/process a bounded group, write accepted outputs, commit
+Filter = return null because the item is not part of this output
+Skip = reject a bad item under a configured policy
+Retry = re-attempt a likely transient failure
+Restart = new execution continuing the same logical instance
 ```
 
-## 5. Common errors and what they mean
-| Symptom | Cause | Fix |
-|---|---|---|
-| `JobInstanceAlreadyCompleteException` | same identifying params as a COMPLETED run | add a unique param or intentionally don't re-run |
-| `JobExecutionAlreadyRunningException` | same instance still running | wait / stop / `recover` |
-| `Scope 'step' is not active` | using `jobParameters[...]` in a non-scoped bean | add `@StepScope`, or the bean is injected outside a step |
-| Reader reads nothing on restart / duplicates | missing reader `name` or `saveState` misuse | set a unique `name` |
-| `The state of the ItemStream was not opened` | `@StepScope` bean declared with interface return type | return the concrete type or register `.stream(reader)` |
-| Rows silently missing with paged reader | writer changes the filter column | separate step / cursor reader |
-| "No qualifying bean ... expected single matching bean, found 2" | 2 datasources / tx managers without `@Primary` | mark primary, add `@Qualifier` |
-| `Connection is not available, request timed out` | Hikari pool exhausted (cursor reader, threads, leaks) | size pool, find leak (`leak-detection-threshold`) |
-| `relation "x" does not exist` | schema/search_path mismatch | see 04 section 8 |
-| `@Async`/`@Transactional` "does nothing" | self-invocation or missing `@Enable...` | call through another bean |
-| Chunk retried forever / counters weird | processor with side effects under fault tolerance | make it idempotent |
-| Job never starts | `spring.batch.job.enabled=false` and nothing launches it | trigger via API/scheduler |
+## Quick reference: common builder shapes
 
-## 6. Production metadata schema
-The lab sets `spring.batch.jdbc.initialize-schema=never`. Its feed Flyway history owns the Batch metadata DDL: V1 creates the feed tables and V2 creates the Spring Batch 6.1 schema using vendor-specific H2/PostgreSQL scripts. In production, run reviewed, versioned migrations before application instances start, and use a migration principal separate from the runtime database account. When upgrading Spring Batch, compare the release's schema and migration scripts to the deployed schema and add a forward migration; never treat `CREATE TABLE IF NOT EXISTS` as an upgrade mechanism.
+```java
+new JobBuilder("job", jobRepository)
+        .start(firstStep)
+        .next(secondStep)
+        .build();
 
-## 7. Self-check quiz (answer aloud, then check the notes)
-1. What is the difference between a JobInstance and a JobExecution? When does a restart happen?
-2. What is committed together in one chunk? What happens to earlier chunks if chunk 5 fails?
-3. Filter vs skip vs retry - one sentence each.
-4. Why must a reader have a `name`? Why `@StepScope` and the concrete return type?
-5. What is "scan mode"? When does it appear?
-6. Why does a paged reader miss rows when the writer changes the filter column?
-7. Two datasources: which three things must be consistent per datasource? What is NOT atomic?
-8. What does `baselineOnMigrate` do and what is its risk?
-9. Which property source wins: env var, `application.properties`, `--arg`?
-10. Why is `jasypt.encryptor.password` in plaintext a problem, and what are 2 better options?
-11. Why expose `health` but not `shutdown`?
-12. What does Spring Security auto-config do, and what are you responsible for when it is excluded?
-13. What changed from `JobLauncher` to `JobOperator`, and from `JobExplorer`?
-14. Where is the Boot version of your work project defined?
+new StepBuilder("chunkStep", jobRepository)
+        .<Input, Output>chunk(100)
+        .transactionManager(transactionManager)
+        .reader(reader)
+        .processor(processor)
+        .writer(writer)
+        .build();
 
-## 8. Official references (read these after the notes)
-- Spring Batch reference: https://docs.spring.io/spring-batch/reference/ (chapters: Job, Step, Chunk-oriented processing, ItemReader/Writer, Scaling and Parallel Processing, Unit Testing)
-- Spring Batch 6.0 migration guide (GitHub wiki of spring-projects/spring-batch)
-- Spring Boot reference: https://docs.spring.io/spring-boot/ (Batch, Externalized Config, Actuator, Data) and the Boot 4.0 / 4.1 / 4.2 migration & release notes on the Spring Boot GitHub wiki
-- Flyway docs: https://documentation.red-gate.com/flyway ; HikariCP README on GitHub
+new StepBuilder("taskletStep", jobRepository)
+        .tasklet(tasklet, transactionManager)
+        .build();
+
+new JobParametersBuilder()
+        .addString("fileName", "payments.csv")
+        .toJobParameters();
+```
+
+The lab uses `JobOperator.start(job, parameters)` and a step-scoped reader for late-bound job parameters. Builder details and overloads can change; compile against the actual Batch version.
+
+## Common symptoms and the concept behind them
+
+| Symptom | Likely explanation |
+|---|---|
+| Completed instance cannot run again | Same job and identifying parameters already completed |
+| Execution is already running | Another execution of that same instance is active |
+| Step scope is not active | A job/step-scoped value was accessed outside its execution |
+| Restart repeats or skips records | Reader name/state, stable input, or restart boundary is wrong |
+| A paging reader misses records | The query result shifted while offset paging was in progress |
+| A second data source causes ambiguous injection | Bean selection and transaction ownership are not explicit |
+| Connection borrow times out | Pool capacity, long-held connections, or database availability needs investigation |
+| `@Async` or `@Transactional` appears ineffective | Proxy boundary was bypassed, configuration is missing, or call is self-invocation |
+| Job does not run at application startup | Startup launching is disabled; an explicit trigger is required |
+| Status lookup disappears after restart | The lab's status map is in memory; Batch metadata remains separate |
+
+Diagnose the actual execution and logs before changing configuration. Similar symptoms can have different causes depending on whether the failing component is the reader, processor, writer, repository, or external database.
+
+## Metadata migrations and production reminders
+
+The lab sets Batch schema initialization to `never` and applies vendor-specific Batch metadata migrations through Flyway. Upgrade the metadata schema with a reviewed forward migration that matches the Batch release and database vendor. Do not edit an applied migration or rely on `CREATE TABLE IF NOT EXISTS` to change existing tables.
+
+Before production use, review database privileges, job identity, idempotency, rejected-record retention, security of trigger endpoints, management endpoint exposure, connection-pool capacity, graceful shutdown, and metadata retention. A successful demonstration run is not evidence that these operational decisions are complete.
+
+## Self-check
+
+1. What business input should define one `JobInstance`?
+2. What is persisted when a chunk commits?
+3. What is the difference between filtering and skipping?
+4. Why must a restart see stable input?
+5. How can paging interact badly with writes that change the query predicate?
+6. Which transaction manager controls a step's writer?
+7. Why is the lab's status registry not durable job history?
+8. Which migration and API docs should you consult before upgrading Batch?
+
+## Official references
+
+- [Spring Batch reference](https://docs.spring.io/spring-batch/reference/)
+- [Spring Boot reference](https://docs.spring.io/spring-boot/)
+- [Flyway documentation](https://documentation.red-gate.com/flyway)
+- The migration guide and release notes matching the exact Spring Batch and Spring Boot versions used by the build.
