@@ -1,76 +1,107 @@
-# 07 - What Changed in Boot 4 / Spring Batch 6, Cheat Sheet, Gotchas, Quiz
+# 07 - Boot 4 and Batch 6: Version Notes and Reference
 
-The framework APIs and package names differ between Boot 3 / Batch 5 and this project's Boot 4.2 / Batch 6 baseline. The comparison below helps when reading examples written for earlier versions.
+## Start with the concept: framework versions change the shape of the APIs
 
-## 1. Versions in this lab
-The build resolves Spring Boot 4.2.0 and Spring Batch 6.1.0 -> Spring Framework 7, Spring Data 4, Hibernate 7, Jakarta EE 11 baseline, Jackson 3, JSpecify nullability. Java 17+ is required; the project uses Java 21.
+Why this note: most code you will read at work is Boot 3 / Batch 5. Tutorials online are mostly Boot 3. You are learning on Boot 4.2, so know the delta.
 
-## 2. Spring Batch 5 -> 6 cheat table
+This lab targets Spring Boot 4.2.0 and Spring Batch 6.1.0, with Java 21. Verify the project's version catalog and resolved Gradle dependencies if the build changes; do not treat this note as a substitute for official migration guides.
 
-| Topic | Batch 5 | Batch 6 |
+## Conceptual differences to keep in mind
+
+### Batch metadata and repository choice
+
+Batch 6 offers repository configurations beyond the JDBC setup familiar from earlier versions, including resourceless operation for cases that do not need durable history or restartability. A repository choice is a behavior choice: resourceless metadata cannot provide the same history and recovery characteristics as a JDBC repository. This lab uses a JDBC repository and versioned metadata schema.
+
+### Launch and exploration APIs
+
+Batch 6 centers operational job actions around `JobOperator`; APIs and packages have evolved from older `JobLauncher`-centric examples. Consult the current API for launch, stop, restart, and recovery semantics. Do not assume a method with a familiar name has identical behavior across major versions.
+
+### Item APIs and package organization
+
+Batch 6 reorganized item and repeat infrastructure packages. When an older tutorial import cannot be resolved, search the current release documentation and dependency Javadocs rather than adding an old artifact or copying packages blindly.
+
+### Boot starters and JSON integration
+
+Boot 4 splits more functionality into focused technology starters and has updated its Jackson integration. Test support is also more modular. Use the starter and mapper APIs that match the resolved Boot version.
+
+## Migration comparison tables
+
+Confirm package names and behavior against the exact resolved dependency versions; this table is a navigation aid, not a substitute for migration guides.
+
+| Topic | Batch 5 examples | Batch 6 direction in this project |
 |---|---|---|
-| Item classes | `org.springframework.batch.item.*` | `org.springframework.batch.infrastructure.item.*` (all `infrastructure` module) |
-| Repeat classes | `org.springframework.batch.repeat.*` | `org.springframework.batch.infrastructure.repeat.*` |
-| `Job`, `JobExecution`... | `org.springframework.batch.core` | `...core.job` |
-| `Step`, `StepExecution`, `StepContribution` | `...core` | `...core.step` |
-| Listeners | `...core` | `...core.listener` |
-| `JobParameters*` | `...core` | `...core.job.parameters` |
-| Launching | `JobLauncher.run(job, params)` | `JobOperator.start(job, params)` (JobLauncher deprecated) |
-| Reading history | `JobExplorer` | merged into `JobRepository` |
-| `@EnableBatchProcessing` | JDBC-centric (`dataSourceRef`) | generic; JDBC via `@EnableJdbcJobRepository`, Mongo via `@EnableMongoJobRepository` |
-| `DefaultBatchConfiguration` | JDBC + in-memory DB | **resourceless** repository (no DB needed) |
-| Job registry | needed `JobRegistrySmartInitializingSingleton` | `MapJobRegistry` auto-populates (optional) |
-| Chunk step | legacy `SimpleStepBuilder` | new implementation, stable; `chunk(n)` then `.transactionManager(tm)` (tm optional) |
-| Retry | Spring Retry library | Spring Framework 7 core retry (`RetryPolicy.builder()`) |
-| Concurrency | queue-less | bounded queue between producer and consumers |
-| Command line | `CommandLineJobRunner` | `CommandLineJobOperator` |
-| Ops | - | graceful stop propagation, `JobOperator.recover`, JFR events |
-| `ChunkListener` | `beforeChunk(ChunkContext)` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError(Exception, Chunk)` (ChunkContext versions deprecated) |
+| Item APIs | `org.springframework.batch.item.*` | `org.springframework.batch.infrastructure.item.*` |
+| Repeat APIs | `org.springframework.batch.repeat.*` | `org.springframework.batch.infrastructure.repeat.*` |
+| Launching | `JobLauncher.run(job, params)` | `JobOperator.start(job, params)` |
+| Repository | JDBC-centric configuration | JDBC or resourceless choices; select deliberately |
+| Retry | Often Spring Retry | Spring Framework core retry APIs |
+| Listeners | Older `ChunkContext` callback examples | Check current `Chunk` callback signatures |
 
-If your IDE says "cannot resolve `org.springframework.batch.item.ItemReader`": that is the package move - search `infrastructure.item`.
-
-## 3. Boot 3 -> 4 cheat table
-
-| Topic | Boot 3 | Boot 4 |
+| Topic | Boot 3 examples | Boot 4 direction |
 |---|---|---|
 | Web starter | `spring-boot-starter-web` | `spring-boot-starter-webmvc` |
-| Batch starter | `spring-boot-starter-batch` (JDBC) | `spring-boot-starter-batch-jdbc` (JDBC repo); `spring-boot-starter-batch` = resourceless |
-| Flyway | `flyway-core` auto-config | `spring-boot-starter-flyway` |
-| Test slices | all in `spring-boot-starter-test` | per-technology test starters (e.g. webmvc-test) and moved packages |
-| JSON | Jackson 2 (`com.fasterxml.jackson.databind`) | Jackson 3 (`tools.jackson...`) |
-| Null-safety | Spring `@Nullable` | JSpecify `@Nullable` |
-| Auto-config jar | one `spring-boot-autoconfigure` | many `spring-boot-<tech>` modules |
-| Deprecated 3.x APIs | present | removed |
+| Batch JDBC starter | `spring-boot-starter-batch` | `spring-boot-starter-batch-jdbc` |
+| Flyway | `flyway-core` with Boot auto-configuration | Focused Flyway starter; this lab configures Flyway beans directly |
+| JSON | Jackson 2 `com.fasterxml.jackson.databind` | Jackson 3 `tools.jackson.*` integration |
+| Auto-configuration | Broad auto-config module | More technology-specific modules |
+| Test slices | Common test starter | Technology-specific test starters may be needed |
 
-## 4. Spring Batch commands you will type daily (cheat sheet)
+## Daily builder and launch patterns
+
 ```java
-new JobBuilder("job", repo).start(a).next(b).build();                       // linear
-.start(a).on("FAILED").to(x).from(a).on("*").to(b).end()                    // conditional
-new StepBuilder("s", repo).<I,O>chunk(100).transactionManager(tm).reader(r).processor(p).writer(w).build();
-new StepBuilder("t", repo).tasklet(tasklet, tm).build();
-.faultTolerant().skip(X.class).skipLimit(10).retryPolicy(policy)
-.taskExecutor(exec)                                                         // multi-threaded step
-jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParameters());
-@StepScope + @Value("#{jobParameters['k']}")                                // late binding
+new JobBuilder("job", jobRepository).start(firstStep).next(secondStep).build();
+new StepBuilder("chunk", jobRepository).<Input, Output>chunk(100)
+        .transactionManager(transactionManager).reader(reader).processor(processor).writer(writer).build();
+new StepBuilder("tasklet", jobRepository).tasklet(tasklet, transactionManager).build();
+.faultTolerant().skip(BadRecordException.class).skipLimit(10).retryPolicy(retryPolicy);
+jobOperator.start(job, new JobParametersBuilder().addString("fileName", "payments.csv").toJobParameters());
 ```
 
-## 5. Common errors and what they mean
-| Symptom | Cause | Fix |
-|---|---|---|
-| `JobInstanceAlreadyCompleteException` | same identifying params as a COMPLETED run | add a unique param or intentionally don't re-run |
-| `JobExecutionAlreadyRunningException` | same instance still running | wait / stop / `recover` |
-| `Scope 'step' is not active` | using `jobParameters[...]` in a non-scoped bean | add `@StepScope`, or the bean is injected outside a step |
-| Reader reads nothing on restart / duplicates | missing reader `name` or `saveState` misuse | set a unique `name` |
-| `The state of the ItemStream was not opened` | `@StepScope` bean declared with interface return type | return the concrete type or register `.stream(reader)` |
-| Rows silently missing with paged reader | writer changes the filter column | separate step / cursor reader |
-| "No qualifying bean ... expected single matching bean, found 2" | 2 datasources / tx managers without `@Primary` | mark primary, add `@Qualifier` |
-| `Connection is not available, request timed out` | Hikari pool exhausted (cursor reader, threads, leaks) | size pool, find leak (`leak-detection-threshold`) |
-| `relation "x" does not exist` | schema/search_path mismatch | see 04 section 8 |
-| `@Async`/`@Transactional` "does nothing" | self-invocation or missing `@Enable...` | call through another bean |
-| Chunk retried forever / counters weird | processor with side effects under fault tolerance | make it idempotent |
-| Job never starts | `spring.batch.job.enabled=false` and nothing launches it | trigger via API/scheduler |
+## Quick reference: the execution concepts
 
-## 6. Self-check quiz (answer aloud, then check the notes)
+```text
+JobInstance = job name + identifying parameters
+JobExecution = one attempt at that instance
+StepExecution = one attempt at a step
+ExecutionContext = persisted restart state
+
+Chunk = read/process a bounded group, write accepted outputs, commit
+Filter = return null because the item is not part of this output
+Skip = reject a bad item under a configured policy
+Retry = re-attempt a likely transient failure
+Restart = new execution continuing the same logical instance
+```
+
+## Quick reference: common builder shapes
+
+```java
+new JobBuilder("job", jobRepository)
+        .start(firstStep)
+        .next(secondStep)
+        .build();
+
+new StepBuilder("chunkStep", jobRepository)
+        .<Input, Output>chunk(100)
+        .transactionManager(transactionManager)
+        .reader(reader)
+        .processor(processor)
+        .writer(writer)
+        .build();
+
+new StepBuilder("taskletStep", jobRepository)
+        .tasklet(tasklet, transactionManager)
+        .build();
+
+new JobParametersBuilder()
+        .addString("fileName", "payments.csv")
+        .toJobParameters();
+```
+
+The lab uses `JobOperator.start(job, parameters)` and a step-scoped reader for late-bound job parameters. Builder details and overloads can change; compile against the actual Batch version.
+
+## Common symptoms and the concept behind them
+
+## Self-check quiz (answer aloud, then check the notes)
 1. What is the difference between a JobInstance and a JobExecution? When does a restart happen?
 2. What is committed together in one chunk? What happens to earlier chunks if chunk 5 fails?
 3. Filter vs skip vs retry - one sentence each.
@@ -84,10 +115,19 @@ jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParame
 11. Why expose `health` but not `shutdown`?
 12. What does Spring Security auto-config do, and what are you responsible for when it is excluded?
 13. What changed from `JobLauncher` to `JobOperator`, and from `JobExplorer`?
-14. Where is the Spring Boot version for this repository defined?
+14. Where is the Boot version of your work project defined?
 
-## 7. Official references (read these after the notes)
-- Spring Batch reference: https://docs.spring.io/spring-batch/reference/ (chapters: Job, Step, Chunk-oriented processing, ItemReader/Writer, Scaling and Parallel Processing, Unit Testing)
-- Spring Batch 6.0 migration guide (GitHub wiki of spring-projects/spring-batch)
-- Spring Boot reference: https://docs.spring.io/spring-boot/ (Batch, Externalized Config, Actuator, Data) and the Boot 4.0 / 4.1 / 4.2 migration & release notes on the Spring Boot GitHub wiki
-- Flyway docs: https://documentation.red-gate.com/flyway ; HikariCP README on GitHub
+Diagnose the actual execution and logs before changing configuration. Similar symptoms can have different causes depending on whether the failing component is the reader, processor, writer, repository, or external database.
+
+## Metadata migrations and production reminders
+
+The lab sets Batch schema initialization to `never` and applies vendor-specific Batch metadata migrations through Flyway. Upgrade the metadata schema with a reviewed forward migration that matches the Batch release and database vendor. Do not edit an applied migration or rely on `CREATE TABLE IF NOT EXISTS` to change existing tables.
+
+Before production use, review database privileges, job identity, idempotency, rejected-record retention, security of trigger endpoints, management endpoint exposure, connection-pool capacity, graceful shutdown, and metadata retention. A successful demonstration run is not evidence that these operational decisions are complete.
+
+## Official references
+
+- [Spring Batch reference](https://docs.spring.io/spring-batch/reference/)
+- [Spring Boot reference](https://docs.spring.io/spring-boot/)
+- [Flyway documentation](https://documentation.red-gate.com/flyway)
+- The migration guide and release notes matching the exact Spring Batch and Spring Boot versions used by the build.
