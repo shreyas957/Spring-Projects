@@ -3,7 +3,6 @@ package com.example.batch.batch.config;
 import java.time.format.DateTimeParseException;
 import java.util.Set;
 
-
 import com.example.batch.batch.listener.FeedJobListener;
 import com.example.batch.batch.listener.FeedSkipListener;
 import com.example.batch.batch.listener.FeedStepListener;
@@ -56,9 +55,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 @Configuration(proxyBeanMethods = false)
 public class PaymentLoadJobConfig {
 
-    // ---------------------------------------------------------------- READER / WRITER
+    // --------------------------- READER / WRITER ---------------------------
 
-    /** Delimited CSV reader. Late-bound: the file name comes from the JobParameters. */
+    /**
+     * Delimited CSV reader. Late-bound: the file name comes from the JobParameters.
+     */
     @Bean
     @StepScope
     public FlatFileItemReader<PaymentCsvRow> paymentReader(
@@ -75,7 +76,9 @@ public class PaymentLoadJobConfig {
                 .build();
     }
 
-    /** {@code usePersist(true)}: INSERT instead of merge (no SELECT per row). */
+    /**
+     * {@code usePersist(true)}: INSERT instead of merge (no SELECT per row).
+     */
     @Bean
     public JpaItemWriter<Payment> paymentWriter(EntityManagerFactory entityManagerFactory) {
         return new JpaItemWriterBuilder<Payment>()
@@ -84,7 +87,7 @@ public class PaymentLoadJobConfig {
                 .build();
     }
 
-    // ---------------------------------------------------------------- TASKLETS (file handling)
+    // --------------------------- TASKLETS (file handling) ---------------------------
 
     @Bean
     @StepScope
@@ -104,7 +107,7 @@ public class PaymentLoadJobConfig {
         return new FileMoveTasklet(p.process(), p.fail(), f);
     }
 
-    // ---------------------------------------------------------------- STEPS
+    // --------------------------- STEPS ---------------------------
 
     @Bean
     public Step stageFileStep(JobRepository jobRepository, PlatformTransactionManager transactionManager,
@@ -164,7 +167,7 @@ public class PaymentLoadJobConfig {
                 .build();
     }
 
-    // ---------------------------------------------------------------- JOB (flow control)
+    // --------------------------- JOB (flow control) ---------------------------
 
     @Bean
     public Job paymentLoadJob(JobRepository jobRepository,
