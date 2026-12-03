@@ -27,7 +27,7 @@ interface ItemStream { void open(ExecutionContext c); void update(ExecutionConte
 ```
 **ItemStream** = lifecycle + restart state. Readers/writers that hold resources (files, cursors) implement it. On restart, `open()` receives the saved context and **skips ahead** (e.g. `FlatFileItemReader` stores `<name>.read.count`). That is why every stateful reader needs a **unique `name`**, and why `saveState(false)` is required for multi-threaded steps.
 
-## 3. FlatFileItemReader (your P3 item)
+## 3. FlatFileItemReader
 
 Pipeline per line: `Resource` -> `LineMapper` = `LineTokenizer` (line -> `FieldSet`) + `FieldSetMapper` (`FieldSet` -> object).
 
@@ -65,7 +65,7 @@ new FlatFileItemReaderBuilder<Row>()
 | throw skippable exception | **skip** | `skipCount` (+ `SkipListener`) |
 | throw other exception | step fails | - |
 
-- Chain processors: `CompositeItemProcessor` (validate -> enrich -> map). Validation helper: `ValidatingItemProcessor` + `Validator` (`BeanValidatingItemProcessor` for Jakarta annotations) - the lab validates manually to keep the exception type under our control. Note in your project: `rbp-boot-starter-base-fcs` brings `BeanValidator` and `json-schema-validator` has a **module exclusion** in the job pom - exclusions usually exist to resolve version clashes; do not remove them blindly.
+- Chain processors with `CompositeItemProcessor` (for example: validate, enrich, then map). `ValidatingItemProcessor` works with a Spring Batch `Validator`; `BeanValidatingItemProcessor` adapts Jakarta Bean Validation. This lab performs validation in `PaymentProcessor` so it can distinguish validation failures from records that should be filtered.
 - Processors must be **idempotent**: with fault tolerance (rollback + re-process), an item can be processed more than once. No external side effects (emails, REST POSTs) in a processor.
 
 ## 5. Database readers

@@ -11,7 +11,7 @@ Boot 4: Hibernate 7, Jakarta Persistence 3.2, Spring Data 4. Imports are `jakart
 - `@Entity` + `@Id`; `@Enumerated(EnumType.STRING)` (never ORDINAL); `@Column(name=...)` to match your schema.
 - An entity is **managed** inside a transaction: changes are detected and flushed at commit (dirty checking).
 - `persist(e)` = INSERT a new entity. `merge(e)` = "SELECT, then INSERT or UPDATE" (returns a copy). `JpaItemWriter.usePersist(true)` = persist. `repository.save()` calls `persist` if the entity is new, else `merge`; an **assigned id** makes Spring Data think "not new" unless you implement `Persistable` or have a `@Version` - hence the extra SELECT you may notice.
-- `spring.jpa.hibernate.ddl-auto=none` (your project): Hibernate never touches the schema; **Flyway migrations are the single source of truth**. Other values (`update`, `create-drop`) are for throwaway demos only. `validate` is a good safety net in test/UAT.
+- `spring.jpa.hibernate.ddl-auto=none` in this lab: Hibernate does not change the schema; Flyway creates the application tables. `validate` can be useful as an additional schema check. Use `update` and `create-drop` only for disposable experiments.
 - `spring.jpa.open-in-view=false`: no session kept open through the web layer (avoids hidden lazy loading and held connections).
 - Auditing: `@EnableJpaAuditing` + `@EntityListeners(AuditingEntityListener.class)` + `@CreatedDate/@LastModifiedDate` (+ `@CreatedBy` needs an `AuditorAware` bean).
 - Batch inserts: `hibernate.jdbc.batch_size=50`, `hibernate.order_inserts=true`. **IDENTITY ids disable insert batching**; use sequences (`allocationSize`) or assigned ids (lab).
@@ -25,7 +25,7 @@ Lab (simplified): **primary = JPA + batch metadata**, secondary = JDBC only.
 4. Disambiguate with `@Qualifier("customerDataSource")`.
 5. One Flyway per datasource with its own `locations`.
 
-### If BOTH datasources need JPA (what your `FeedDBConfiguration` / `CustomerDBConfiguration` do)
+### If both datasources need JPA
 Each configuration class defines `DataSource`, `LocalContainerEntityManagerFactoryBean`, `JpaTransactionManager`, and carries:
 ```java
 @Configuration
@@ -52,7 +52,7 @@ The "second" configuration is identical without `@Primary`. Rules: `basePackages
 
 ## 4. Spring Batch's JDBC repository
 - Needs a DataSource (+ tx manager) - Boot's `BatchJdbcAutoConfiguration` uses the **primary** one or the one annotated `@BatchDataSource`.
-- Prefix: `spring.batch.jdbc.table-prefix=T_RBP_BATCH_` => tables `T_RBP_BATCH_JOB_INSTANCE`, ... (you must create them; copy Batch's `schema-<db>.sql` into a Flyway script with the prefix).
+- Prefix: `spring.batch.jdbc.table-prefix` changes the default `BATCH_` table prefix. If you choose a custom prefix, create the matching metadata schema; this lab uses the default prefix.
 - Isolation level for creating executions (`isolationLevelForCreate`, default SERIALIZABLE in Batch 5; check Batch 6 docs) matters on PostgreSQL when jobs launch concurrently.
 - In-memory / no persistence: Batch 6 default `ResourcelessJobRepository` (no restart, no history) - fine for tests.
 
@@ -75,13 +75,13 @@ A **cursor reader** holds a connection for the whole step; a **multi-threaded st
 ## 7. Flyway
 - Versioned scripts `V1__name.sql`, `V2__...` (run once, in order, checksum-protected; **never edit an applied script**), repeatable `R__name.sql`.
 - Tracks state in `flyway_schema_history`.
-- **baseline-on-migrate**: when the DB already has tables but no history table, Flyway would refuse ("non-empty schema"). `baselineOnMigrate=true` records a baseline (default version 1) and migrates what is newer. Why it matters in your project: it lets you introduce Flyway to an existing database without recreating it - and the risk: scripts with a version <= baseline are **silently ignored**. Choose `baselineVersion` deliberately.
-- This project uses plain `flyway-core` and manually configured Flyway beans because it has two databases. Both migrations currently run during application startup, so the app user needs DDL rights; production deployments can instead run migrations as a separate pipeline step to avoid giving the runtime user those rights and to coordinate replicas.
-- Boot 4: Flyway auto-configuration lives in `spring-boot-starter-flyway`; this project does not use it. PostgreSQL support is the separate artifact `flyway-database-postgresql`.
+- **baseline-on-migrate**: when a database already has objects but no Flyway history table, Flyway can record a baseline and apply later migrations. A migration at or below the baseline version is not applied. Choose the baseline deliberately. This lab sets the feed baseline to version `0` so its `V1` migration runs; Docker creates an empty customer database for its own migration.
+- The lab uses `flyway-core` and manually configured Flyway beans because it has two databases. Both migrations run during application startup, so the configured database user needs DDL rights. Production deployments can run migrations as a separate deployment step.
+- Boot 4 provides Flyway auto-configuration through `spring-boot-starter-flyway`. This lab configures Flyway directly. PostgreSQL support is provided by the separate `flyway-database-postgresql` artifact.
 - Rollback strategy: Flyway community has no automatic undo - write a new forward migration.
 
 ## 8. Schema and search path
-- Your notes: `currentSchema` in the JDBC URL + `default_schema` in Hibernate.
+- For a schema other than PostgreSQL's default, configure the JDBC URL, Hibernate, and Flyway consistently:
   - PostgreSQL: `jdbc:postgresql://host/db?currentSchema=feed` sets the connection's `search_path` => unqualified `payments` resolves to `feed.payments`.
   - Hibernate: `spring.jpa.properties.hibernate.default_schema=feed` prefixes generated SQL.
   - Flyway: `.schemas("feed").defaultSchema("feed")` so its history table lives there too.

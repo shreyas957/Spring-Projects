@@ -1,31 +1,65 @@
 # Spring Batch Learning Lab (Spring Boot 4.2.0 / Spring Batch 6)
 
-Sample batch project + README-style notes. It mirrors a typical "feed file -> database" batch service.
+An executable example of a payment-file batch service, with notes that explain the Spring Batch
+concepts used by the code.
 
 ## 1. Quick start
 
-Requirements: JDK 21, the included Gradle wrapper (Gradle 8.14.3), and optionally Docker for PostgreSQL.
-The app's file paths are rooted at `spring-batch/data` in the repository, including when launched from the IDE with the repository root as the working directory.
+Requirements: JDK 21 and the included Gradle wrapper. Docker is needed only for the PostgreSQL profile.
+The default profile uses two in-memory H2 databases. Their contents are available only while the
+application is running and are not visible through a separate SQL client.
 
-```bash
-./gradlew :spring-batch:bootRun                          # H2 in-memory databases, nothing to install
-# The sample CSV is not automatically imported. Copy it into the inbox before launching:
-# Windows PowerShell: Copy-Item spring-batch/sample-data/payments-20261129.csv spring-batch/data/inbox/
-# macOS/Linux:        cp spring-batch/sample-data/payments-20261129.csv spring-batch/data/inbox/
-
-# load the sample file (runs asynchronously, returns 202)
-curl -X POST localhost:8080/api/jobs/payment-load -H 'Content-Type: application/json' \
-     -d '{"fileName":"payments-20261129.csv"}'
-curl "localhost:8080/api/jobs/status?key=payments-20261129.csv"      # GET: steps + read/filter/write/skip counts
-
-# publish loaded payments to the outbox table
-curl -X POST localhost:8080/api/jobs/outbox
-curl "localhost:8080/api/jobs/status?key=outbox"
-
-./gradlew :spring-batch:test                             # unit test + end-to-end job test
-./gradlew :spring-batch:javadoc                          # browse spring-batch/build/docs/javadoc
+```powershell
+.\gradlew.bat :spring-batch:bootRun
 ```
-PostgreSQL: `docker compose -f spring-batch/docker/docker-compose.yml up -d` then `./gradlew :spring-batch:bootRun --args='--spring.profiles.active=postgres'`.
+
+Wait for the application to start; it creates the `data/inbox` folder. In a second terminal,
+copy the sample file into that folder and submit the jobs:
+
+```powershell
+Copy-Item spring-batch\sample-data\payments-20261129.csv spring-batch\data\inbox\
+curl.exe -X POST http://localhost:8080/api/jobs/payment-load `
+  -H "Content-Type: application/json" `
+  -d '{"fileName":"payments-20261129.csv"}'
+curl.exe "http://localhost:8080/api/jobs/status?key=payments-20261129.csv"
+```
+
+Both POST requests return `202 Accepted`. First, keep requesting the load job's status URL until
+its job status is `COMPLETED`; only then submit the outbox job. Poll its status URL the same way.
+A status request made before a background job starts may briefly return `404`; retry it after a
+moment.
+
+After the load job is complete, publish its payments:
+
+```powershell
+curl.exe -X POST http://localhost:8080/api/jobs/outbox
+curl.exe "http://localhost:8080/api/jobs/status?key=outbox"
+```
+
+Run the automated checks from the repository root:
+
+```powershell
+.\gradlew.bat :spring-batch:test
+.\gradlew.bat :spring-batch:javadoc
+```
+
+To inspect persisted rows with PostgreSQL instead of transient H2, start the databases and run the
+application with the `postgres` profile:
+
+```powershell
+docker compose -f spring-batch/docker/docker-compose.yml up -d
+.\gradlew.bat :spring-batch:bootRun --args='--spring.profiles.active=postgres'
+```
+
+After both jobs report `COMPLETED`, inspect the outbox from another terminal:
+
+```powershell
+docker compose -f spring-batch/docker/docker-compose.yml exec postgres psql -U lab -d feeddb -c "SELECT id, payment_ref, payload, created_at FROM payment_outbox ORDER BY id;"
+```
+
+The status endpoint reports job execution details, not the table contents. On a clean database,
+the sample run produces five outbox rows. Run `.\gradlew.bat :spring-batch:test` to verify this
+end-to-end without PostgreSQL.
 
 Expected result for the sample file (10 rows): **5 written, 1 filtered, 4 skipped**:
 
@@ -43,39 +77,39 @@ The step ends with exit code `COMPLETED WITH SKIPS`, so the flow archives the fi
 
 | # | Note | Code to open alongside |
 |---|---|---|
-| 00 | [Study plan + topic map](docs/00-study-plan.md) | - |
+| 00 | [Study plan](docs/00-study-plan.md) | - |
 | 01 | [Job, Step, Flow, Params, Scopes](docs/01-job-step-flow-params.md) | `PaymentLoadJobConfig`, `JobTriggerService` |
 | 02 | [Chunk processing and I/O](docs/02-chunk-processing-and-io.md) | `paymentReader`, `PaymentProcessor`, `OutboxJobConfig` |
-| 03 | [Fault tolerance, listeners, async, scaling, ops](docs/03-fault-tolerance-listeners-scaling.md) | `loadPaymentsStep`, `listener/*` |
+| 03 | [Fault tolerance, listeners, async, scaling, operations](docs/03-fault-tolerance-listeners-scaling.md) | `loadPaymentsStep`, `listener/*` |
 | 04 | [JPA, datasources, Hikari, Flyway](docs/04-data-persistence-datasources.md) | `DataSourceConfig`, `db/migration` |
-| 05 | [Boot core: config, profiles, Jasypt, Actuator, Security, logging](docs/05-spring-boot-core.md) | `application*.properties`, `FeedProperties` |
-| 06 | [API, Lombok/MapStruct/JEXL, Gradle, Sonar, tests](docs/06-api-libs-engineering.md) | `web/*`, `PaymentMapper`, `src/test` |
+| 05 | [Boot configuration, profiles, Actuator, and logging](docs/05-spring-boot-core.md) | `application*.properties`, `FeedProperties` |
+| 06 | [API, supporting libraries, Gradle, and tests](docs/06-api-libs-engineering.md) | `web/*`, `PaymentMapper`, `src/test` |
 | 07 | [Boot 4 / Batch 6 changes, cheat sheet, errors, quiz](docs/07-boot4-batch6-delta-and-cheatsheet.md) | - |
 
 ## 3. Project map
 
 ```
-lab/src/main/java/com/example/batchlab
+spring-batch/src/main/java/com/example/batch
   BatchLabApplication            @SpringBootApplication, @EnableAsync
-  config/    FeedProperties (typed config) | DataSourceConfig (2 pools, 2 tx managers, 2 Flyways) | AsyncConfig | JpaConfig (auditing)
-  domain/    Payment (entity) | PaymentCsvRow (raw line) | OutboxMessage | PaymentStatus
-  repository PaymentRepository (Spring Data)
+  config/    FeedProperties | DataSourceConfig (two databases and transaction managers) | AsyncConfig | JpaConfig
+  domain/    Payment | PaymentCsvRow | OutboxMessage | PaymentStatus
+  repository/ PaymentRepository (Spring Data)
   mapper/    PaymentMapper (MapStruct)
-  service/   CustomerLookupService (2nd DB) | JobTriggerService (@Async launcher)
+  service/   CustomerLookupService | JobTriggerService (@Async launcher)
   batch/
     config/    PaymentLoadJobConfig (job 1: file -> DB, flow, skip, retry) | OutboxJobConfig (job 2: DB -> outbox) | FolderInitializer
     processor/ PaymentProcessor (validate / filter / enrich / map)
     listener/  FeedJobListener | FeedStepListener | FeedSkipListener | RunRegistry
     tasklet/   FileMoveTasklet
   web/       JobController | ApiExceptionHandler | dto/*
-lab/src/main/resources  application.properties | application-postgres.properties | logback-spring.xml | db/migration/{feed,customer}
-lab/src/test/java       PaymentProcessorTest (unit) | PaymentLoadJobIT (both jobs end to end)
+spring-batch/src/main/resources  application.properties | application-postgres.properties | logback-spring.xml | db/migration/{feed,customer}
+spring-batch/src/test/java       PaymentProcessorTest (unit) | PaymentLoadJobIT (both jobs end to end)
 ```
 
-## 4. Important honesty notes
-- The project is configured for Spring Boot 4.2.0 / Spring Batch 6.1.0 and its tests have been run successfully with those resolved versions.
-- Spring Batch metadata tables are initialized by Boot for this local H2/PostgreSQL setup. The feed and customer application tables are migrated by the manually configured Flyway beans. For production, manage Batch metadata with versioned migrations rather than `initialize-schema=always`.
-- Jasypt, Spring Security, Gradle multi-project, Sonar and JEXL are explained in the notes but not wired into the lab (third-party/compat and scope reasons); each note has an exercise to add them.
+## 4. Configuration notes
+- The project uses Spring Boot 4.2.0 and Spring Batch 6.1.0. Batch metadata tables are initialized by Boot; Flyway creates the feed and customer tables.
+- The `postgres` profile uses `feeddb` for payments, outbox, and Batch metadata, and `customerdb` for customer reference data. Docker Compose creates both databases.
+- The API starts jobs but does not expose payment or outbox rows. Query PostgreSQL directly as shown above; the default H2 databases are in-memory. The API's latest-run status registry is also in memory and resets when the application restarts.
 
 ## 5. Suggested extensions (after the notes)
-1. Multi-threaded step -> then partitioning. 2. Fixed-width reader + trailer control totals. 3. Second JPA datasource. 4. `@Scheduled` + ShedLock. 5. Testcontainers PostgreSQL test. 6. Split `lab` into `core/job/api` Gradle subprojects (the root `build.gradle.kts` already applies shared config to every subproject).
+1. Add a fixed-width reader and trailer control totals. 2. Add a multi-threaded step, then partitioning. 3. Add a scheduler with a distributed lock. 4. Test against PostgreSQL with Testcontainers. 5. Split the application into Gradle subprojects.

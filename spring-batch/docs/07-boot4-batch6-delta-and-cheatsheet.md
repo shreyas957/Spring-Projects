@@ -1,6 +1,6 @@
 # 07 - What Changed in Boot 4 / Spring Batch 6, Cheat Sheet, Gotchas, Quiz
 
-Why this note: most code you will read at work is Boot 3 / Batch 5. Tutorials online are mostly Boot 3. You are learning on Boot 4.2, so know the delta.
+The framework APIs and package names differ between Boot 3 / Batch 5 and this project's Boot 4.2 / Batch 6 baseline. The comparison below helps when reading examples written for earlier versions.
 
 ## 1. Versions in this lab
 The build resolves Spring Boot 4.2.0 and Spring Batch 6.1.0 -> Spring Framework 7, Spring Data 4, Hibernate 7, Jakarta EE 11 baseline, Jackson 3, JSpecify nullability. Java 17+ is required; the project uses Java 21.
@@ -84,7 +84,7 @@ jobOperator.start(job, new JobParametersBuilder().addString("k","v").toJobParame
 11. Why expose `health` but not `shutdown`?
 12. What does Spring Security auto-config do, and what are you responsible for when it is excluded?
 13. What changed from `JobLauncher` to `JobOperator`, and from `JobExplorer`?
-14. Where is the Boot version of your work project defined?
+14. Where is the Spring Boot version for this repository defined?
 
 ## 7. Official references (read these after the notes)
 - Spring Batch reference: https://docs.spring.io/spring-batch/reference/ (chapters: Job, Step, Chunk-oriented processing, ItemReader/Writer, Scaling and Parallel Processing, Unit Testing)

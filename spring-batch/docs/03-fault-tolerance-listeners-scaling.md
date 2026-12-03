@@ -14,7 +14,7 @@
 .retryPolicy(RetryPolicy.builder().maxRetries(3).includes(Set.of(TransientDataAccessException.class)).build())
 .noRollback(ValidationException.class)                    // do not roll back chunk for this exception
 ```
-- `skipPolicy` returning `true` = "keep going" (your project uses a custom policy keyed on `ControlFileSkipException`). Built-in: `LimitCheckingExceptionHierarchySkipPolicy`, `AlwaysSkipItemSkipPolicy`, `NeverSkipItemSkipPolicy`.
+- `skipPolicy` returning `true` means the exception is skippable. Built-in policies include `LimitCheckingExceptionHierarchySkipPolicy`, `AlwaysSkipItemSkipPolicy`, and `NeverSkipItemSkipPolicy`; this lab configures skippable exception types directly on the load step.
 - Exceeding `skipLimit` => `SkipLimitExceededException` => step FAILED.
 - Batch 6 retry = **Spring Framework 7 core retry** (`org.springframework.core.retry.RetryPolicy`), not the old Spring Retry library. Backoff / delay is part of the policy.
 
@@ -29,13 +29,13 @@
 |---|---|---|
 | `JobExecutionListener` | `beforeJob`, `afterJob` | notifications, run registry, cleanup (runs even on FAILED) |
 | `StepExecutionListener` | `beforeStep`, `afterStep` (can **change ExitStatus**) | counters, control-total checks, "completed with skips" |
-| `ChunkListener` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError` | per-chunk progress/metrics (your `ChunkTrackingListener`) |
+| `ChunkListener` | `beforeChunk(Chunk)`, `afterChunk(Chunk)`, `onChunkError` | per-chunk progress and metrics |
 | `ItemReadListener` | before/after/`onReadError` | log raw failures |
 | `ItemProcessListener` | before/after/`onProcessError` | log item + error |
 | `ItemWriteListener` | before/after/`onWriteError` | audit |
 | `SkipListener` | `onSkipInRead/Process/Write` | write rejects (lab `FeedSkipListener`) |
 
-Register with `.listener(...)` on the job/step builder, or annotate methods (`@BeforeStep`, `@AfterChunk`...). Your map mentions `@AfterStep`; your `ControlFileListener.afterStep` is `@Transactional` with a named transaction manager: listener code runs **outside** the chunk transaction, so it needs its own.
+Register listeners with `.listener(...)` on a job or step builder, or use listener annotations where supported. In this lab, `FeedJobListener`, `FeedStepListener`, and `FeedSkipListener` record lifecycle events and skip details. Listener callbacks run at different points in the transaction lifecycle; give database work an explicit transaction boundary when it must be atomic.
 Counters across steps: put them in the **ExecutionContext** (`stepExecution.getExecutionContext().putLong(...)`) - it is persisted at each commit; use `JobExecution`'s context to share between steps (promote with `ExecutionContextPromotionListener`).
 
 ## 4. Transactions and multiple transaction managers

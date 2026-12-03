@@ -1,106 +1,98 @@
-# 06 - API Layer, Supporting Libraries, Engineering Practices
+# 06 - REST API, Supporting Libraries, Gradle, and Tests
 
-## A. API layer (P5)
+This note connects the web and build layers to the batch jobs in this project.
 
-### Spring Web MVC
-- Request flow: `DispatcherServlet` -> `HandlerMapping` -> controller -> `HttpMessageConverter` (JSON) -> response.
-- `@RestController` = `@Controller` + `@ResponseBody`. Keep controllers **thin**: validate, delegate to a service, map to a DTO.
-- Status codes matter: `202 Accepted` for "started, not finished" (lab); `400` validation; `404` unknown id; `409` already running.
-- DTO packages in your project: `dto/request`, `dto/request/response`. DTOs are the API contract; **never expose JPA entities** (lazy loading, accidental fields, coupling).
-- Records are ideal DTOs (lab `LoadRequest`, `StatusResponse`).
-- Service **interfaces** (e.g. your `FeedTriggerService`) allow alternative implementations/mocking; fine, but a single-implementation interface is optional.
-- Error handling: `@RestControllerAdvice` + `ProblemDetail` (RFC 9457) (lab `ApiExceptionHandler`).
+## 1. REST API
 
-### Jackson (JSON) and JSR-310
-- Boot 3: Jackson 2 + `jackson-datatype-jsr310` for `LocalDate`. (Your note.)
-- **Boot 4 uses Jackson 3** (`tools.jackson.*` packages; the annotations package is still `com.fasterxml.jackson.annotation`). Java time support is built in - no jsr310 module needed. Dates serialise as ISO strings by default.
-- Customisation in Boot 4: a `JsonMapperBuilderCustomizer`-style bean / `spring.jackson.*` properties. If you copy Boot 3 code that imports `com.fasterxml.jackson.databind.ObjectMapper`, expect to migrate.
+Spring MVC routes HTTP requests to controller methods. `@RestController` returns response data
+directly, and Spring's message converters serialize DTOs as JSON. Keep controllers focused on
+request validation and delegation; put job orchestration in services.
 
-### Bean Validation
-- `spring-boot-starter-validation` (Hibernate Validator 9, `jakarta.validation`).
-- `@Valid` on `@RequestBody` => `MethodArgumentNotValidException` (lab handler). `@Validated` on a class enables method-level validation of path/query params.
-- Common constraints: `@NotNull`, `@NotBlank` (strings), `@NotEmpty`, `@Size`, `@Min/@Max`, `@Positive`, `@Pattern`, `@Email`, `@Past`. Nested objects need `@Valid` on the field.
-- Custom constraint = annotation + `ConstraintValidator`.
-- The same validators work in batch processors (lab `PaymentProcessor`).
+`JobController` exposes:
 
-### Security hygiene for any trigger API
-Validate input (path traversal: lab `@Pattern`), authenticate/authorise, do not return stack traces, limit concurrency, audit who triggered what.
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/jobs/payment-load` | Validate a file name and asynchronously submit the load job |
+| `POST /api/jobs/outbox` | Asynchronously submit the outbox job |
+| `GET /api/jobs/status?key=...` | Return the latest known execution and step counts |
 
-Try it:
+The trigger endpoints return `202 Accepted`: a response means the request was submitted, not that
+the job has finished. Poll the status endpoint to check the result. It reports execution metadata;
+it does not return payment or outbox rows.
+
+`LoadRequest` uses Jakarta Bean Validation to reject blank or unsafe file names. `ApiExceptionHandler`
+maps validation and application errors into HTTP responses. Use dedicated DTOs rather than exposing
+JPA entities as API responses.
+
+Try a valid request and then an invalid file name:
+
 ```bash
-curl -X POST localhost:8080/api/jobs/payment-load -H 'Content-Type: application/json' -d '{"fileName":"payments-20261129.csv"}'
+curl -X POST localhost:8080/api/jobs/payment-load \
+  -H 'Content-Type: application/json' \
+  -d '{"fileName":"payments-20261129.csv"}'
 curl "localhost:8080/api/jobs/status?key=payments-20261129.csv"
-curl -X POST localhost:8080/api/jobs/payment-load -H 'Content-Type: application/json' -d '{"fileName":"../x"}'   # -> 400
+curl -X POST localhost:8080/api/jobs/payment-load \
+  -H 'Content-Type: application/json' \
+  -d '{"fileName":"../outside.csv"}'
 ```
 
-## B. Supporting libraries (P6)
+The trigger API has no authentication configured in this learning application. Do not expose it
+outside a trusted local environment without adding authentication, authorization, and appropriate
+request limits.
 
-### Lombok
-`@Getter/@Setter`, `@RequiredArgsConstructor` (constructor for `final` fields = constructor injection without writing it), `@Slf4j`, `@Builder`, `@AllArgsConstructor`, `@NoArgsConstructor`.
-- Needs the **annotation processor** (Gradle `annotationProcessor` configuration; IDE plugin + "Enable annotation processing").
-- Pitfalls: `@Data` on JPA entities (equals/hashCode/toString trigger lazy loading); `@Qualifier` is not copied to the generated constructor unless `lombok.config` has `lombok.copyableAnnotations += org.springframework.beans.factory.annotation.Qualifier` (lab uses an explicit constructor in `JobTriggerService`); `@Builder` + `@NoArgsConstructor` needs `@AllArgsConstructor` too.
-- Records reduce the need for Lombok on immutable data.
+## 2. Lombok and MapStruct
 
-### MapStruct
-- Compile-time mapper generator. `@Mapper(componentModel="spring")`, `@Mapping(target, source, constant, expression, ignore, dateFormat)`.
-- Your note: processor order + `lombok-mapstruct-binding`: processors run in the listed order; the binding makes MapStruct see Lombok-generated getters/setters. Wrong order => "No property named X" errors.
-- Generated code: `lab/build/generated/sources/annotationProcessor/java/main/.../PaymentMapperImpl.java` - read it once, it is plain Java.
-- Unmapped target properties produce warnings; set `unmappedTargetPolicy = ReportingPolicy.ERROR` in strict projects.
+Lombok generates routine Java code at compile time. This project uses annotations such as
+`@Getter`, `@Setter`, `@Slf4j`, and constructor annotations. The Gradle module configures Lombok as
+an annotation processor; the IDE may also need annotation processing enabled.
 
-### JEXL (`rbp-boot-starter-jexl-fcs`)
-- Apache Commons **JEXL** = a small expression language evaluated at runtime: `"amount > 1000 && currency == 'SGD'"` against a context (`JexlContext`).
-- Used for configurable business rules / derived values without recompiling. Your note says "confirm by searching for usages": search for `JexlEngine`, `createExpression`, `evaluate`.
-- Security: **never evaluate expressions from untrusted input**; restrict with `JexlPermissions` (JEXL 3.3+ sandboxing). Cache compiled expressions - parsing per item is slow.
-- Do not confuse with Spring's **SpEL** (`#{...}`), used in `@Value("#{jobParameters[...]}")`.
+MapStruct generates type-safe mapper implementations at compile time. `PaymentMapper` maps a CSV
+row to a payment entity, and `PaymentProcessor` uses the generated Spring bean. Read the generated
+`PaymentMapperImpl` under the module's build directory to see the ordinary Java code produced by
+the annotation processor.
 
-### Internal shared starters (`rbp-boot-starter-base-fcs`, `ms-rbp-customers-fcs-core`, `rbp-boot-parent-fcs`)
-They are not documented publicly - learn them by **reading**, like any starter:
-1. `rbp-boot-parent-fcs` (the Maven **parent**): look in its `pom.xml` for `<parent>` (the Boot version lives there - your map says "not in this repo"), `dependencyManagement`, plugin config, `<properties>`.
-2. A starter jar: open `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` -> the auto-configuration classes -> their `@ConditionalOn...` -> what beans appear.
-3. Use `--debug` or `/actuator/beans` to see which beans come from which jar.
-4. Ask a teammate for: the version policy (who upgrades them when Boot moves), and whether they support **Boot 4** yet.
+Lombok and MapStruct are configured as annotation processors in `spring-batch/build.gradle.kts`.
+The `lombok-mapstruct-binding` processor helps MapStruct recognize Lombok-generated accessors.
 
-## C. Engineering practices (P7)
+## 3. Gradle build
 
-### Gradle multi-project (your `-core`, `-job`, `-api`)
+The root project uses the Gradle version catalog in `gradle/libs.versions.toml` to centralize
+dependency and plugin versions. The `spring-batch` module applies the Java and Spring Boot plugins,
+declares application dependencies, and configures annotation processors.
+
+Useful commands from the repository root:
+
+```bash
+./gradlew :spring-batch:dependencies --configuration runtimeClasspath
+./gradlew :spring-batch:dependencyInsight --dependency spring-batch-core
+./gradlew :spring-batch:test
+./gradlew :spring-batch:javadoc
 ```
-root build.gradle.kts   -- plugins "apply false", allprojects{version}, subprojects{ java + dependency-management + toolchain 21 + JUnit platform + spring-boot-starter-test }
-settings.gradle.kts     -- include("core", "job", "api")
-gradle/libs.versions.toml -- ONE version catalog: [versions] [libraries] [plugins]
- |- core  (java-library: entities, repositories, shared config)     <- implementation(project(":core")) in job and api
- |- job   (org.springframework.boot plugin; runnable)    -> core
- |- api   (org.springframework.boot plugin; runnable)    -> core
-```
-- Version catalog: `libs.spring.boot.starter.webmvc` is the accessor for alias `spring-boot-starter-webmvc`; plugins via `alias(libs.plugins.spring.boot)`. Aliases without `version` rely on the Boot BOM.
-- `io.spring.dependency-management` + Boot plugin = Boot's BOM is applied, so managed dependencies need no version (the Gradle counterpart of Maven `dependencyManagement`). Boot 4 plugin docs also support Gradle's native `platform(...)`.
-- Use `java-library` + `api(...)`/`implementation(...)` in `core` so consumers only see what you intend to expose.
-- Only runnable modules apply `org.springframework.boot` (gives `bootRun`, `bootJar`); library modules should not (`bootJar` disabled / plain `jar`).
-- Handy: `./gradlew :job:dependencies --configuration runtimeClasspath` (explains clashes behind your `exclude(...)`), `./gradlew :job:dependencyInsight --dependency <name>`, `./gradlew build --scan`, `./gradlew :job:test --tests '*IT'`.
-- Annotation processors need their own configuration: `compileOnly` + `annotationProcessor` for Lombok; `annotationProcessor` for MapStruct (order: Lombok, lombok-mapstruct-binding, MapStruct) - see `lab/build.gradle.kts`.
-- Toolchain: `java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }` makes every developer and CI use the same JDK.
 
-### SonarQube
-- Measures bugs, vulnerabilities, code smells, duplication and **coverage** (from JaCoCo XML: the Gradle `jacoco` plugin (`jacocoTestReport` with `xml.required = true`), `sonar.coverage.jacoco.xmlReportPaths`).
-- `sonar.exclusions` (don't analyse), `sonar.coverage.exclusions` / `sonar.test.exclusions` / `sonar.cpd.exclusions`. Your project has "heavy exclusions for config, service, step...": it means the quality gate coverage is computed on a small part of the code. Know that this is a **team agreement, not free coverage** - a good exercise is to measure what real coverage would be.
-- Quality gate = pass/fail thresholds on *new* code (coverage, duplication, ratings).
+Use the dependency report to investigate which version Gradle selected and why. Keep dependency
+versions in the version catalog or Spring Boot's managed dependency set instead of scattering
+versions through source files.
 
-### Testing (lab `src/test`)
-| Level | Tool | Lab |
+## 4. Testing batch applications
+
+The project has two test levels:
+
+| Test | Scope | What it verifies |
 |---|---|---|
-| Unit | JUnit 5, AssertJ, Mockito | `PaymentProcessorTest` (no Spring, milliseconds) |
-| Batch integration | `@SpringBootTest` + `JobOperator` (or `spring-batch-test`: `@SpringBatchTest`, `JobOperatorTestUtils` (Batch 6; was `JobLauncherTestUtils`), `StepScopeTestUtils`, `MetaDataInstanceFactory`) | `PaymentLoadJobIT` |
-| Web | `MockMvc` / `@WebMvcTest` (Boot 4: from `spring-boot-starter-webmvc-test`) | exercise |
-| Security | `spring-security-test` (`@WithMockUser`) | when security is on |
-| DB | Testcontainers for real PostgreSQL | exercise |
+| `PaymentProcessorTest` | Unit | Payment validation, customer lookup, filtering, and mapping behavior |
+| `PaymentLoadJobIT` | Spring integration | Both jobs run in order, payment counts and statuses are correct, and outbox rows are written |
 
-Batch testing rules: run the **whole job** against an embedded DB for the happy path; run **single steps** (`launchStep`) for edge cases; assert counts (`readCount/filterCount/writeCount/skipCount`) and the resulting rows; use `@DynamicPropertySource` to point folders to a temp dir (lab); keep tests independent (clean DB or unique job params).
+The integration test uses in-memory databases and a temporary directory. It starts the load job,
+checks its read/filter/write/skip results, starts the outbox job, and asserts that five records were
+inserted into `payment_outbox` and five payments were marked `SENT`.
 
-### Javadoc
-`./gradlew :spring-batch:javadoc` -> `spring-batch/build/docs/javadoc`. The lab uses `<p><b>LEARN:</b>` blocks in Javadoc so the code teaches while you read it.
+For batch tests, assert both execution counts and persisted results. Give each run unique job
+parameters when necessary, and isolate filesystem state with a temporary directory. A PostgreSQL
+Testcontainers test can complement the H2 test when database-specific behavior needs verification.
 
 ## Exercises
-1. Add `@Valid` nested validation and a custom `@ValidFileName` constraint.
-2. Add `GET /api/jobs/{name}/executions` using `JobRepository`.
-3. Turn the lab into a **3-project** Gradle build (`core`, `job`, `api`) - the quickest way to understand your work repo.
-4. Add JaCoCo and read the coverage report; add an `@WebMvcTest` for `JobController`.
-5. Read the generated `PaymentMapperImpl` and break the Lombok/MapStruct `annotationProcessor` order in `lab/build.gradle.kts` to see the error.
+
+1. Add a request validation test for a blank file name and a path traversal attempt.
+2. Add an API test that verifies a valid trigger returns `202 Accepted`.
+3. Add an integration-test assertion for the outbox payload, not only its row count.
+4. Run `dependencyInsight` for a Spring dependency and explain how Gradle selected its version.

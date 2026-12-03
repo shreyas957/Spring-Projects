@@ -36,7 +36,7 @@ new JobParametersBuilder()
 | Same job + different identifying params | New JobInstance |
 | Only non-identifying params differ | Still the same JobInstance |
 
-That is why your work project puts a timestamp in the job name/params: it makes every run "new" (re-runnable) but also **gives up automatic restart** - a design trade-off, not a bug. Know which one you want.
+This lab adds a `runAt` parameter to each API launch, so every request creates a new job instance. That makes completed work easy to launch again, but a failed run cannot be restarted as the same instance unless its original identifying parameters are reused.
 
 Supported parameter types include String, Long, Double, Date/LocalDate/LocalDateTime and custom types (via a converter).
 
@@ -94,7 +94,7 @@ FlatFileItemReader<Row> reader(@Value("#{jobParameters['fileName']}") String fil
 Rules:
 1. `@Value("#{jobParameters[...]}")` and `#{stepExecutionContext[...]}` **only work in step/job-scoped beans** (otherwise: "Unsatisfied dependency / cannot resolve").
 2. Scoped beans are **proxies** created lazily. Return the **most specific type** (`FlatFileItemReader`, not `ItemReader`) or Batch may not detect it is an `ItemStream` and will not open/close/save it.
-3. Per-run state (counters, file handles) belongs in step-scoped beans - singletons would leak state between runs and threads. That is why your project's `ChunkTrackingListener` is `@StepScope`.
+3. Per-run state (counters, file handles) belongs in step-scoped beans; singletons can leak state between runs and threads. The lab's readers and file tasklets use `@StepScope` for late-bound job parameters.
 
 ## 8. Launching jobs
 ```java
@@ -108,7 +108,7 @@ JobExecution exec = jobOperator.start(job, jobParameters);   // Batch 6
 - Boot auto-configures the JDBC job repository when it finds a `DataSource` + `PlatformTransactionManager` (`spring-boot-starter-batch-jdbc`).
 - Manual alternative: `@EnableBatchProcessing` (common attributes) + `@EnableJdbcJobRepository(dataSourceRef=..., transactionManagerRef=..., tablePrefix=...)`. Declaring `@EnableBatchProcessing` makes Boot's batch auto-config back off.
 - With several datasources, mark the batch one `@Primary` (lab) or annotate it `@BatchDataSource` (Boot).
-- Table prefix: `spring.batch.jdbc.table-prefix=T_RBP_BATCH_` (as in your project). The tables must already exist with that prefix; Boot's initializer only creates `BATCH_*`, so teams create prefixed tables in Flyway.
+- Table prefix: `spring.batch.jdbc.table-prefix` changes the default `BATCH_` prefix. If you configure a custom prefix, the matching schema must also be created; the lab uses the default prefix.
 - Schema init: `spring.batch.jdbc.initialize-schema=always|embedded|never`. Production: `never` + Flyway.
 
 ## Exercises
